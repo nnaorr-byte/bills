@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION on every release so that phones pick up the new files.
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const CACHE = `fixed-bills-${VERSION}`;
 const ASSETS = [
   './',
@@ -23,7 +23,12 @@ const ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
+      // The version in the address skips copies of older files that the host may still hold.
+      .then((cache) => Promise.all(ASSETS.map(async (url) => {
+        const response = await fetch(`${url}?v=${VERSION}`, { cache: 'reload' });
+        if (!response.ok) throw new Error(`${response.status} ${url}`);
+        await cache.put(url, response);
+      })))
       .then(() => self.skipWaiting()),
   );
 });

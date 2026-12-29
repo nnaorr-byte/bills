@@ -16,6 +16,8 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
+const VERSION = '2.2.0'; // the same as in sw.js
+const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const CHART_BARS = 8;
 const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
@@ -276,7 +278,8 @@ function settingsScreen() {
     <p class="footnote">הנתונים שמורים רק במכשיר הזה. ${isISODate(last) ? `גיבוי אחרון: ${fmtDate(last)}.` : 'עוד לא נשמר גיבוי.'}</p>
     <ul class="group">
       <li><button type="button" class="row link destructive" data-action="erase" ${count ? '' : 'disabled'}>מחיקת כל הנתונים</button></li>
-    </ul>`);
+    </ul>
+    <p class="footnote">גרסה <bdi dir="ltr">${VERSION}</bdi>. גרסה חדשה נטענת לבד כשיש אינטרנט.</p>`);
 }
 
 function chart(service, bills, selected) {
@@ -1063,4 +1066,32 @@ if (store.loadFailed) toast('הנתונים השמורים לא נקראו. אפ
 navigator.storage?.persist?.();
 
 const wantsWorker = location.protocol === 'https:' || new URLSearchParams(location.search).has('sw');
-if (wantsWorker) navigator.serviceWorker?.register('sw.js');
+if (wantsWorker && navigator.serviceWorker) keepUpdated(navigator.serviceWorker);
+if (sessionStorage.getItem(UPDATED_KEY)) {
+  sessionStorage.removeItem(UPDATED_KEY);
+  toast(`האפליקציה עודכנה לגרסה ${VERSION}`);
+}
+
+/** Looks for a new version whenever the app comes back to the front, and moves to it once no form is open. */
+function keepUpdated(worker) {
+  let controlled = Boolean(worker.controller);
+  let moving = false;
+  const reload = () => {
+    if (document.querySelector('.layer')) return setTimeout(reload, 1000);
+    sessionStorage.setItem(UPDATED_KEY, '1');
+    location.reload();
+  };
+  worker.addEventListener('controllerchange', () => {
+    // The very first worker brings no new files, so there is nothing to reload for.
+    if (!controlled) controlled = true;
+    else if (!moving) {
+      moving = true;
+      reload();
+    }
+  });
+  worker.register('sw.js').then((registration) => {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) registration.update().catch(() => {}); // offline: next time
+    });
+  }).catch(() => {});
+}
