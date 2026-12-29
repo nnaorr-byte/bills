@@ -1,13 +1,14 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, compare, compareBill, expectedAt, groupOf, isISODate,
-  monthSpan, monthsIn, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
-  summarize, toISO, validSpan, yearEnd, yearlyImpact,
+  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, compare, compareBill, expectedAt, groupOf, isISODate,
+  monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import * as store from './store.js';
 import { buildICS } from './ics.js';
 import { icons } from './icons.js';
 import { LIQUIDS, dyeTank, installGlass, pour, setTank, tank, tankSurface, vessel } from './glass.js';
 import { createMotion } from './motion.js';
+import { enableArranging } from './arrange.js';
 import { choose, clearError, openSheet, setError } from './sheet.js';
 
 const stage = document.getElementById('stage');
@@ -16,7 +17,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.4.0'; // the same as in sw.js
+const VERSION = '2.5.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const CHART_BARS = 8;
@@ -175,7 +176,7 @@ function installNotice() {
 }
 
 function servicesScreen() {
-  const { services } = store.getData();
+  const services = arranged(store.getData(), today);
   if (!services.length) {
     const starters = ['electricity', 'water', 'gas', 'internet', 'mobile', 'tv', 'arnona', 'building', 'car', 'health', 'subscription', 'other'];
     return screen('שירותים', `
@@ -200,6 +201,7 @@ function servicesScreen() {
     <ul class="shelf">${services.map(serviceTile).join('')}
       <li><button type="button" class="service new" data-action="new-service"><span class="vessel">${icons.plus}</span><span class="service-name">הוספת שירות</span></button></li>
     </ul>
+    ${services.length > 1 ? '<p class="footnote">כדי להזיז סמל, לוחצים עליו לחיצה ארוכה וגוררים.</p>' : ''}
     <p class="footnote">הקו המקווקו הוא הסכום הרגיל: המחיר שסוכם, ובחשבון לפי שימוש אותה עונה בשנה שעברה או החשבונית הקודמת. נוזל שעבר אותו נצבע באדום.${mixed ? ' בסכום לחודש, חיוב לתקופה ארוכה מחולק לפי מספר החודשים.' : ''}</p>`, themeButton());
 }
 
@@ -270,6 +272,13 @@ function settingsScreen() {
       <button type="button" role="radio" aria-checked="${billsTheme.choice() === key}" data-action="set-theme" data-theme-choice="${key}">${icons[key]}<span>${label}</span></button>`).join('')}
     </div>
     <p class="footnote">במצב אוטומטי האפליקציה מתחלפת יחד עם ה-iPhone.</p>
+    <h2 class="group-title">סדר השירותים</h2>
+    <div class="segments" role="radiogroup" aria-label="סדר השירותים">${[['cost', 'לפי הוצאה'], ['own', 'הסדר שלי']].map(([key, label]) => `
+      <button type="button" role="radio" aria-checked="${store.getData().order === key}" data-action="set-order" data-order="${key}"><span>${label}</span></button>`).join('')}
+    </div>
+    <p class="footnote">${store.getData().order === 'own'
+      ? 'כל סמל נשאר במקום ששמת אותו. שירות חדש נכנס בסוף.'
+      : 'מההוצאה הגדולה לקטנה, לפי הסכום לחודש. הזזה של סמל עוברת לסדר שלך.'}</p>
     <h2 class="group-title">גיבוי</h2>
     <ul class="group">
       <li><button type="button" class="row link" data-action="backup" ${count ? '' : 'disabled'}>שמירת גיבוי לקובץ</button></li>
@@ -797,7 +806,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
 }
 
 function billForm({ serviceId = null, bill = null } = {}) {
-  const services = store.getData().services.filter((s) => bill || s.kind !== 'term');
+  const services = arranged(store.getData(), today).filter((s) => bill || s.kind !== 'term');
   const chosen = services.find((s) => s.id === serviceId) ?? services[0];
   let fromTouched = Boolean(bill);
   let toTouched = Boolean(bill?.to);
@@ -1042,6 +1051,7 @@ const actions = {
     if (saved) toast('המחיר עודכן');
   },
   'flip-theme': () => billsTheme.set(billsTheme.resolved() === 'dark' ? 'light' : 'dark', render),
+  'set-order': (d) => { save((data) => withOrder(data, today, d.order)); },
   'set-theme': (d) => billsTheme.set(d.themeChoice, render),
   calendar: (d) => addToCalendar(store.getService(d.id)),
   backup,
@@ -1052,6 +1062,16 @@ const actions = {
 stage.addEventListener('click', (e) => {
   const target = e.target.closest('[data-action]');
   if (target) actions[target.dataset.action](target.dataset);
+});
+
+enableArranging(rootScreen, {
+  list: '.shelf',
+  bounds: () => ({ top: rootScreen.querySelector('.bar').getBoundingClientRect().bottom, bottom: dock.getBoundingClientRect().top }),
+  onMove(id, index) {
+    const first = store.getData().order !== 'own';
+    if (!save((data) => moved(data, today, id, index))) return render();
+    if (first) toast('מעכשיו נשמר הסדר שלך', () => save((data) => withOrder(data, today, 'cost')));
+  },
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -1085,7 +1105,7 @@ function keepUpdated(worker) {
   let controlled = Boolean(worker.controller);
   let moving = false;
   const reload = () => {
-    if (document.querySelector('.layer')) return setTimeout(reload, 1000);
+    if (document.querySelector('.layer, .lifted')) return setTimeout(reload, 1000);
     sessionStorage.setItem(UPDATED_KEY, '1');
     location.reload();
   };

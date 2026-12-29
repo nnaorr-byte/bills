@@ -321,6 +321,15 @@ h1 {
 .service.new .vessel::before { content: none; }
 .service.new .vessel svg { width: 2rem; height: 2rem; }
 
+/* A lifted tile follows the finger, above the others. */
+.shelf .lifted { position: relative; z-index: 1; cursor: grabbing; will-change: transform; }
+.shelf .lifted .vessel { transform: none; }
+.service > :not(.vessel) { transition: opacity 160ms ease-out; }
+.lifted .service > :not(.vessel) { opacity: 0; }
+.arranging { cursor: grabbing; }
+.arranging .new { opacity: 0.35; }
+.service.new { transition: opacity 160ms ease-out; }
+
 /* ---------- grouped lists ---------- */
 
 .group { overflow: hidden; border-radius: 1.625rem; background: var(--surface); }

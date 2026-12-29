@@ -248,6 +248,34 @@ export function summarize(services, today) {
   return { total, usual, counted, comparison: compared ? compare(total, usual) : null };
 }
 
+// ---------- order on the screen ----------
+
+/** By what a service costs in a month, so that a yearly insurance is not measured against a monthly bill. */
+function byCost(services, today) {
+  const cost = new Map(services.map((s) => {
+    const { amount, months } = standing(s, today);
+    return [s, amount == null ? -1 : amount / months];
+  }));
+  return [...services].sort((a, b) => cost.get(b) - cost.get(a));
+}
+
+/** The services as they are shown: from the most expensive down, until the owner arranges them. */
+export const arranged = ({ order, services }, today) => (order === 'own' ? services : byCost(services, today));
+
+/** Puts one service in another place. From here on every service keeps the place it has now. */
+export function moved(data, today, id, index) {
+  const services = [...arranged(data, today)];
+  const [service] = services.splice(services.findIndex((s) => s.id === id), 1);
+  services.splice(index, 0, service);
+  return { ...data, order: 'own', arranged: true, services };
+}
+
+/** Switches between the two orders. An arrangement that was made before comes back as it was. */
+export function withOrder(data, today, order) {
+  if (order !== 'own') return { ...data, order: 'cost' };
+  return { ...data, order, arranged: true, services: data.arranged ? data.services : byCost(data.services, today) };
+}
+
 /** Closes the current period of a term into the history and opens the next one. */
 export function renewed(service, { price, plan }) {
   const { startDate, endDate } = service.plan;
@@ -329,7 +357,9 @@ export function normalizeData(raw) {
         })),
     };
   });
-  return { version: 2, services };
+  // `arranged` remembers that the list holds an order made by hand, also while it is shown by cost.
+  const own = raw.order === 'own';
+  return { version: 2, order: own ? 'own' : 'cost', arranged: own || raw.arranged === true, services };
 }
 
 // randomUUID needs a secure context; the fallback covers testing over plain HTTP on a LAN.

@@ -3,7 +3,7 @@ import { normalizeData } from './model.js';
 
 const KEY = 'fixed-bills.v1';
 const listeners = new Set();
-let data = { version: 2, services: [] };
+let data = normalizeData({ version: 2, services: [] });
 export let loadFailed = false;
 
 export function load(storage = globalThis.localStorage) {
