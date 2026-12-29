@@ -55,6 +55,35 @@ export function yearEnd(iso) {
 
 export const monthsIn = (from, to) => Math.max(1, Math.round((daysBetween(from, to) + 1) / 30.4375));
 
+// ---------- months ('YYYY-MM') ----------
+
+const MAX_BILL_MONTHS = 24;
+export const isMonth = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+const monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5)) - 1;
+export const addMonths = (m, n) => {
+  const i = monthIndex(m) + n;
+  return `${String(Math.floor(i / 12)).padStart(4, '0')}-${String((i % 12) + 1).padStart(2, '0')}`;
+};
+/** Number of months from one to the other, both included. */
+export const monthSpan = (from, to) => monthIndex(to) - monthIndex(from) + 1;
+export const validSpan = (from, to) =>
+  isMonth(from) && isMonth(to) && monthSpan(from, to) >= 1 && monthSpan(from, to) <= MAX_BILL_MONTHS;
+
+/** How many months a bill pays for: its own months when they are known, otherwise the usual cycle. */
+const billMonths = (service, bill) => (bill.from ? monthSpan(bill.from, bill.to) : service.cycle);
+
+/** The months a bill paid on this date most likely covers: right after the last bill, or up to last month. */
+export function suggestMonths(service, date) {
+  const recent = addMonths(date.slice(0, 7), -1);
+  const last = sortedBills(service).find((b) => b.from && b.date < date);
+  if (last) {
+    const from = addMonths(last.to, 1);
+    const to = addMonths(from, service.cycle - 1);
+    if (Math.abs(monthSpan(to, recent) - 1) <= service.cycle) return { from, to };
+  }
+  return { from: addMonths(recent, 1 - service.cycle), to: recent };
+}
+
 // ---------- amounts ----------
 
 /** Parses user input such as "1,284.50" or "₪99". Returns null when it is not a valid amount. */
@@ -78,7 +107,9 @@ export function compare(amount, base) {
 
 // ---------- services ----------
 
-const newestFirst = (bills) => [...bills].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+/** By payment date; two bills paid on one day follow their months. */
+const isBefore = (a, b) => a.date < b.date || (a.date === b.date && (a.from ?? '') < (b.from ?? ''));
+const newestFirst = (bills) => [...bills].sort((a, b) => (isBefore(a, b) ? 1 : isBefore(b, a) ? -1 : 0));
 
 /** Regular bills and past periods never mix: a price for a year is not comparable to a monthly bill. */
 export const sortedBills = (service) => newestFirst(service.bills.filter((b) => !b.endDate));
@@ -93,33 +124,49 @@ export function expectedAt(service, date) {
   return service.expected;
 }
 
+/** Months between a bill and one from the same season a year before; null when it is another season. */
+function seasonGap(b, bill) {
+  if (b.from && bill.from) {
+    const gap = Math.abs(monthSpan(b.from, bill.from) - 13);
+    return gap <= 1 ? gap : null;
+  }
+  const days = Math.abs(daysBetween(b.date, bill.date) - 365);
+  return days <= 25 ? days / 30 : null;
+}
+
 /**
  * Compares one bill with the expected price, the bill before it, and the same season last year.
  * `main` is the comparison that matters for this kind of service, and `main.against` names it.
  */
 export function compareBill(service, bill) {
   const others = (bill.endDate ? pastPeriods : sortedBills)(service).filter((b) => b.id !== bill.id);
-  const previous = others.find((b) => b.date < bill.date) ?? null;
+  const previous = others.find((b) => isBefore(b, bill)) ?? null;
   const yearAgo = others
-    .map((b) => ({ b, gap: Math.abs(daysBetween(b.date, bill.date) - 365) }))
-    .filter(({ gap }) => gap <= 25)
+    .map((b) => ({ b, gap: seasonGap(b, bill) }))
+    .filter(({ gap }) => gap != null)
     .sort((x, y) => x.gap - y.gap)[0]?.b ?? null;
+  // Three months against two would always look expensive, so the base is brought to the same length.
+  const months = bill.endDate ? 1 : billMonths(service, bill);
+  const against = (amount, length) => {
+    const scaled = amount != null && length !== months;
+    const c = compare(bill.amount, scaled ? round2((amount / length) * months) : amount);
+    return c && scaled ? { ...c, scaled: months } : c;
+  };
+  const withBill = (b) => ({ bill: b, ...against(b.amount, b.endDate ? 1 : billMonths(service, b)) });
   // The price of a term is not a price per bill, and a changed price says nothing about older bills.
   const priced = service.kind !== 'term' && !bill.endDate && !(service.priceSince && bill.date < service.priceSince);
   const c = {
-    expected: priced ? compare(bill.amount, expectedAt(service, bill.date)) : null,
-    previous: previous && { bill: previous, ...compare(bill.amount, previous.amount) },
-    yearAgo: yearAgo && yearAgo !== previous
-      ? { bill: yearAgo, ...compare(bill.amount, yearAgo.amount) }
-      : null,
+    expected: priced ? against(expectedAt(service, bill.date), service.cycle) : null,
+    previous: previous && withBill(previous),
+    yearAgo: yearAgo && yearAgo !== previous ? withBill(yearAgo) : null,
   };
   const order = {
     usage: [['yearAgo', c.yearAgo], ['previous', c.previous], ['estimate', c.expected]],
     fixed: [['expected', c.expected], ['previous', c.previous]],
     term: [[bill.endDate ? 'period' : 'previous', c.previous]],
   }[bill.endDate ? 'term' : service.kind];
-  const [against, main] = order.find(([, value]) => value) ?? [];
-  return { ...c, main: main ? { ...main, against } : null };
+  const [name, main] = order.find(([, value]) => value) ?? [];
+  return { ...c, main: main ? { ...main, against: name } : null };
 }
 
 /** What a service costs now: the amount, the months it covers, the bill it came from, and its comparison. */
@@ -143,7 +190,7 @@ export function standing(service, today) {
     }
   }
   if (!bill) return { amount: price, months: service.cycle, bill: null, main: null };
-  return { amount: bill.amount, months: service.cycle, bill, main: compareBill(service, bill).main };
+  return { amount: bill.amount, months: billMonths(service, bill), bill, main: compareBill(service, bill).main };
 }
 
 /** Monthly picture of all services, next to what they usually cost. */
@@ -238,7 +285,9 @@ export function normalizeData(raw) {
         .filter((b) => b && amountOrNull(b.amount) != null && isISODate(b.date))
         .map((b) => ({
           id: uniqueId(b.id), amount: amountOrNull(b.amount), date: b.date,
-          ...(isISODate(b.endDate) && b.endDate >= b.date && { endDate: b.endDate }),
+          ...(isISODate(b.endDate) && b.endDate >= b.date
+            ? { endDate: b.endDate }
+            : validSpan(b.from, b.to) && { from: b.from, to: b.to }),
         })),
     };
   });

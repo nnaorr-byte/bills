@@ -193,7 +193,7 @@ export function setError(form, name, message) {
   field.append(p);
 }
 
-function clearError(field) {
+export function clearError(field) {
   field.querySelector('.field-error')?.remove();
   const input = field.querySelector('[aria-invalid]');
   input?.removeAttribute('aria-invalid');

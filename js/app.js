@@ -1,14 +1,14 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, KINDS, addDays, compare, compareBill, expectedAt, isISODate, monthsIn,
-  newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, summarize, toISO,
-  yearEnd, yearlyImpact,
+  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, KINDS, addDays, addMonths, compare, compareBill, expectedAt, isISODate,
+  monthSpan, monthsIn, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  summarize, toISO, validSpan, yearEnd, yearlyImpact,
 } from './model.js';
 import * as store from './store.js';
 import { buildICS } from './ics.js';
 import { icons } from './icons.js';
 import { LIQUIDS, dyeTank, installGlass, pour, setTank, tank, tankSurface, vessel } from './glass.js';
 import { createMotion } from './motion.js';
-import { choose, openSheet, setError } from './sheet.js';
+import { choose, clearError, openSheet, setError } from './sheet.js';
 
 const stage = document.getElementById('stage');
 const rootScreen = document.getElementById('root');
@@ -42,6 +42,24 @@ const shortMonthYear = formatter({ month: 'short', year: 'numeric' });
 const fullDate = formatter({ day: 'numeric', month: 'numeric', year: 'numeric' });
 const asDate = (iso) => new Date(`${iso}T00:00:00Z`);
 const fmtDate = (iso) => (iso.slice(0, 4) === today.slice(0, 4) ? dayMonth : dayMonthYear).format(asDate(iso));
+
+const monthName = formatter({ month: 'long' });
+const monthYear = formatter({ month: 'long', year: 'numeric' });
+const monthDate = (m) => asDate(`${m}-01`);
+
+/** The months a bill pays for, or its payment date when they were not filled in. */
+function billName({ from, to, date }) {
+  if (!from) return fmtDate(date);
+  if (from === to) return monthYear.format(monthDate(from));
+  const start = (from.slice(0, 4) === to.slice(0, 4) ? monthName : monthYear).format(monthDate(from));
+  return `${start} עד ${monthYear.format(monthDate(to))}`;
+}
+/** Short form for the chart: 10-11. */
+const billTag = ({ from, to, date }) => {
+  if (!from) return shortMonth.format(asDate(date));
+  const [a, b] = [from, to].map((m) => Number(m.slice(5)));
+  return `<bdi dir="ltr">${from === to ? a : `${a}-${b}`}</bdi>`;
+};
 
 function relativeDays(n) {
   if (n === 0) return 'היום';
@@ -271,9 +289,9 @@ function chart(service, bills, selected) {
     const over = main?.state === 'over'
       ? `<b style="--from:${(main.base / max).toFixed(4)};--h:${(b.amount / max).toFixed(4)}"></b>` : '';
     return `<button type="button" class="column" data-action="select-bill" data-bill="${b.id}"
-        aria-pressed="${b.id === selected?.id}" aria-label="${fmtDate(b.date)}, ${plainMoney(b.amount)}">
+        aria-pressed="${b.id === selected?.id}" aria-label="${billName(b)}, ${plainMoney(b.amount)}">
         <span class="column-area"><span class="tube"><i style="--h:${(b.amount / max).toFixed(4)}"></i>${over}</span></span>
-        <span class="column-label">${shortMonth.format(asDate(b.date))}</span>
+        <span class="column-label">${billTag(b)}</span>
       </button>`;
   };
   return `<div class="chart" role="group" aria-label="חשבוניות אחרונות, מהישנה לחדשה">
@@ -298,7 +316,7 @@ const billList = (title, bills, name) => (bills.length ? `<h2 class="group-title
 /** Comparison rows of one bill or period; the one that matters comes first. */
 function comparisons(c) {
   const row = (key, value) => value && comparisonRow(`מול ${AGAINST[key][2]}`, value,
-    [money(value.base), value.bill && fmtDate(value.bill.date)].filter(Boolean).join(', '));
+    [money(value.base), value.bill && billName(value.bill), value.scaled && `מחושב ל-${value.scaled} חודשים`].filter(Boolean).join(', '));
   const rest = [[c.main?.against === 'estimate' ? 'estimate' : 'expected', c.expected], ['previous', c.previous], ['yearAgo', c.yearAgo]]
     .filter(([key]) => key !== c.main?.against);
   return [c.main && row(c.main.against, c.main), ...rest.map(([key, value]) => row(key, value))].filter(Boolean);
@@ -307,7 +325,7 @@ function comparisons(c) {
 function billHero(service, bill) {
   const c = compareBill(service, bill);
   return {
-    percent: offset(c.main), label: fmtDate(bill.date), amount: bill.amount,
+    percent: offset(c.main), label: billName(bill), amount: bill.amount, paid: bill.date,
     note: c.main ? versus(c.main) : 'חשבונית ראשונה',
     lines: comparisons(service.kind === 'usage' && c.main?.against !== 'estimate' ? { ...c, expected: null } : c),
     hint: 'בחשבונית הבאה תופיע כאן השוואה.',
@@ -346,7 +364,9 @@ function detailView(service) {
 
   const hero = selected ? billHero(service, selected) : priceHero(service, now);
   const card = [
-    hero.lines.length ? `<dl class="facts">${hero.lines.join('')}</dl>` : hero.hint ? `<p class="hint">${hero.hint}</p>` : '',
+    hero.paid ? `<dl class="facts"><div class="fact"><dt>תאריך תשלום</dt><dd>${fmtDate(hero.paid)}</dd></div>${hero.lines.join('')}</dl>`
+      : hero.lines.length ? `<dl class="facts">${hero.lines.join('')}</dl>` : '',
+    !hero.lines.length && hero.hint ? `<p class="hint">${hero.hint}</p>` : '',
     hero.add ? '<div class="actions"><button type="button" class="pill primary" data-action="new-bill">הוספת חשבונית</button></div>' : '',
     isTerm ? '' : chart(service, bills, selected),
   ].join('');
@@ -368,7 +388,8 @@ function detailView(service) {
         ? `<section class="card">${status}${planFacts(service)}${planActions(reminder)}</section>`
         : `<ul class="group"><li><button type="button" class="row link" data-action="add-plan" data-id="${service.id}">הוספת תאריך סיום לחבילה</button></li></ul>`}
       ${billList('תקופות קודמות', pastPeriods(service), (b) => `${fullDate.format(asDate(b.date))} עד ${fullDate.format(asDate(b.endDate))}`)}
-      ${billList(isTerm ? 'חשבוניות' : 'כל החשבוניות', bills, (b) => fmtDate(b.date))}
+      ${billList(isTerm ? 'חשבוניות' : 'כל החשבוניות', bills,
+        (b) => (b.from ? `${billName(b)}<span class="row-sub">תשלום: ${fmtDate(b.date)}</span>` : fmtDate(b.date)))}
     </main>`;
 }
 
@@ -767,6 +788,38 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
 function billForm({ serviceId = null, bill = null } = {}) {
   const services = store.getData().services.filter((s) => bill || s.kind !== 'term');
   const chosen = services.find((s) => s.id === serviceId) ?? services[0];
+  let fromTouched = Boolean(bill);
+  let toTouched = Boolean(bill?.to);
+
+  // Months matter wherever one bill covers several, or where seasons are compared.
+  const hasMonths = (service) => !bill?.endDate && (service.kind === 'usage' || service.cycle > 1 || Boolean(bill?.from));
+  const thisMonth = today.slice(0, 7);
+  const monthOptions = (selected) => {
+    const list = Array.from({ length: 28 }, (_, i) => addMonths(thisMonth, 3 - i));
+    if (selected && !list.includes(selected)) list.push(selected);
+    return options([['', 'לא צוין'], ...list.map((m) => [m, monthYear.format(monthDate(m))])], selected ?? '');
+  };
+  /** Sets a month even when it is older than the list. */
+  const setMonth = (select, value) => {
+    if (![...select.options].some((o) => o.value === value)) select.add(new Option(monthYear.format(monthDate(value)), value));
+    select.value = value;
+  };
+  const span = (form) => {
+    const { from, to, service } = form.elements;
+    return hasMonths(store.getService(service.value)) && from.value ? { from: from.value, to: to.value } : null;
+  };
+
+  /** Fills in the months that nobody chose yet. */
+  const fillMonths = (form) => {
+    const f = form.elements;
+    const service = store.getService(f.service.value);
+    form.querySelector('[data-months]').hidden = !hasMonths(service);
+    if (!hasMonths(service)) return;
+    if (!fromTouched && isISODate(f.date.value)) setMonth(f.from, suggestMonths(service, f.date.value).from);
+    if (!f.from.value) f.to.value = '';
+    else if (!toTouched || !f.to.value) setMonth(f.to, addMonths(f.from.value, service.cycle - 1));
+    f.to.closest('.field').hidden = !f.from.value;
+  };
 
   const preview = (form) => {
     const f = form.elements;
@@ -777,7 +830,10 @@ function billForm({ serviceId = null, bill = null } = {}) {
     const typed = f.amount.value.trim().length;
     form.querySelector('.amount-box').className = `amount-box ${typed > 7 ? 'longer' : typed > 5 ? 'long' : ''}`;
     dyeTank(box, service.category);
-    const { main } = compareBill(service, { ...bill, amount: amount ?? 0, date: f.date.value || today });
+    const { main } = compareBill(service, {
+      id: bill?.id, endDate: bill?.endDate, amount: amount ?? 0, date: f.date.value || today,
+      ...(validSpan(span(form)?.from, span(form)?.to) && span(form)),
+    });
     setTank(box, amount == null ? null : offset(main));
     if (!main) note.innerHTML = bill?.endDate ? '' : 'חשבונית ראשונה';
     else note.innerHTML = amount == null ? `${AGAINST[main.against][2]}: ${money(main.base)}` : versus(main);
@@ -794,14 +850,28 @@ function billForm({ serviceId = null, bill = null } = {}) {
       <p class="tank-note live" aria-live="polite"></p>`, 'entry')}
       <div class="fields">
         ${field('שירות', `<select name="service" ${bill ? 'disabled' : ''}>${options(services.map((s) => [s.id, s.name]), chosen.id)}</select>`)}
-        ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
+        ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך תשלום', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
+      </div>
+      <div class="fields" data-months>
+        ${field('מחודש', `<select name="from">${monthOptions(bill?.from)}</select>`)}
+        ${field('עד חודש', `<select name="to">${monthOptions(bill?.to)}</select>`)}
       </div>
       ${bill ? `<div class="fields"><button type="button" class="row link destructive" data-delete>${bill.endDate ? 'מחיקת התקופה' : 'מחיקת החשבונית'}</button></div>` : ''}`,
     onReady(form) {
+      fillMonths(form);
       preview(form);
       if (!bill) form.elements.amount.focus({ preventScroll: true });
     },
-    onInput: preview,
+    onInput(form, target) {
+      if (target.name === 'from') {
+        fromTouched = true;
+        toTouched = false;
+        clearError(form.elements.to.closest('.field'));
+      }
+      if (target.name === 'to') toTouched = Boolean(target.value);
+      if (target.name !== 'amount') fillMonths(form);
+      preview(form);
+    },
     onClick(form, target, close) {
       if (!target.closest('[data-delete]')) return;
       const owner = chosen.id;
@@ -820,8 +890,14 @@ function billForm({ serviceId = null, bill = null } = {}) {
       if (!isISODate(date)) setError(form, 'date', 'חסר תאריך');
       const late = Boolean(bill?.endDate) && date > bill.endDate;
       if (late) setError(form, 'date', `צריך להיות לפני ${fullDate.format(asDate(bill.endDate))}`);
-      if (!amount.ok || !isISODate(date) || late) return false;
-      const entry = { ...bill, id: bill?.id ?? newId(), amount: amount.value, date };
+      const months = span(form);
+      const badSpan = Boolean(months) && !validSpan(months.from, months.to);
+      if (badSpan) setError(form, 'to', monthSpan(months.from, months.to) < 1 ? 'לא יכול להיות לפני חודש ההתחלה' : 'עד 24 חודשים בחשבונית');
+      if (!amount.ok || !isISODate(date) || late || badSpan) return false;
+      const entry = {
+        id: bill?.id ?? newId(), amount: amount.value, date,
+        ...(bill?.endDate && { endDate: bill.endDate }), ...months,
+      };
       const target = f.service.value;
       const saved = save((d) => {
         const s = d.services.find((x) => x.id === target);
