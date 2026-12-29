@@ -1,22 +1,24 @@
 // The signature: every service is a glass vessel. The etched line is the expected price,
 // the liquid is the bill, and whatever rises above the line turns red.
 // No SVG filters: Safari redraws them on every frame, so all softness here is layered strokes.
+// The water never stops. Each wave is a layer of its own that only slides sideways, so nothing is redrawn.
 import { createMotion, prefersReducedMotion } from './motion.js';
 
 // hi, lo: the liquid in a vessel. tank: the liquid behind text, with the text colour that reads on both of its ends.
+// pace: seconds for one wave to pass, so that no two vessels move together.
 export const LIQUIDS = {
-  electricity: { hi: '#ffc21a', lo: '#ff9500', tank: ['#ffc21a', '#ffa114'], ink: '#201400' },
-  water: { hi: '#38b6ff', lo: '#0066ff', tank: ['#0a6be0', '#0046c4'], ink: '#ffffff' },
-  gas: { hi: '#ff9a3d', lo: '#ff4b1f', tank: ['#ffa04a', '#ff7a3d'], ink: '#240a00' },
-  internet: { hi: '#a97bff', lo: '#5b2bff', tank: ['#7449f0', '#4a1fe0'], ink: '#ffffff' },
-  mobile: { hi: '#22dcb4', lo: '#00a38d', tank: ['#2fdcb8', '#0dbb9e'], ink: '#00201a' },
-  tv: { hi: '#ff7ab8', lo: '#e11d74', tank: ['#ff97c8', '#f56aa9'], ink: '#2b0016' },
-  arnona: { hi: '#ff7d95', lo: '#e0244f', tank: ['#ff9db0', '#f77490'], ink: '#2b0009' },
-  building: { hi: '#7fa3ff', lo: '#2f55e8', tank: ['#3f63ea', '#2340c0'], ink: '#ffffff' },
-  insurance: { hi: '#8fe05a', lo: '#2fa336', tank: ['#9be36a', '#5fc652'], ink: '#071f04' },
-  subscription: { hi: '#e98bff', lo: '#a824e0', tank: ['#ec9dff', '#d071f2'], ink: '#26003a' },
-  other: { hi: '#9fb0c4', lo: '#54687f', tank: ['#5b6f87', '#3c4d63'], ink: '#ffffff' },
-  total: { hi: '#8f78ff', lo: '#3512d6', tank: ['#6446ff', '#3512d6'], ink: '#ffffff' },
+  electricity: { hi: '#ffc21a', lo: '#ff9500', tank: ['#ffc21a', '#ffa114'], ink: '#201400', pace: 2.8 },
+  water: { hi: '#38b6ff', lo: '#0066ff', tank: ['#0a6be0', '#0046c4'], ink: '#ffffff', pace: 4.6 },
+  gas: { hi: '#ff9a3d', lo: '#ff4b1f', tank: ['#ffa04a', '#ff7a3d'], ink: '#240a00', pace: 3.2 },
+  internet: { hi: '#a97bff', lo: '#5b2bff', tank: ['#7449f0', '#4a1fe0'], ink: '#ffffff', pace: 3.8 },
+  mobile: { hi: '#22dcb4', lo: '#00a38d', tank: ['#2fdcb8', '#0dbb9e'], ink: '#00201a', pace: 4.2 },
+  tv: { hi: '#ff7ab8', lo: '#e11d74', tank: ['#ff97c8', '#f56aa9'], ink: '#2b0016', pace: 5 },
+  arnona: { hi: '#ff7d95', lo: '#e0244f', tank: ['#ff9db0', '#f77490'], ink: '#2b0009', pace: 5.6 },
+  building: { hi: '#7fa3ff', lo: '#2f55e8', tank: ['#3f63ea', '#2340c0'], ink: '#ffffff', pace: 5.2 },
+  insurance: { hi: '#8fe05a', lo: '#2fa336', tank: ['#9be36a', '#5fc652'], ink: '#071f04', pace: 4.8 },
+  subscription: { hi: '#e98bff', lo: '#a824e0', tank: ['#ec9dff', '#d071f2'], ink: '#26003a', pace: 3.6 },
+  other: { hi: '#9fb0c4', lo: '#54687f', tank: ['#5b6f87', '#3c4d63'], ink: '#ffffff', pace: 5.4 },
+  total: { hi: '#8f78ff', lo: '#3512d6', tank: ['#6446ff', '#3512d6'], ink: '#ffffff', pace: 7 },
 };
 
 // Closed silhouettes on a 100 x 100 stage.
@@ -47,19 +49,32 @@ const ETCHED = {
 
 const LINE = 44; // the expected price, on the vessel's own scale
 const REACH = 28;
-const wave = (h) => `M-40 0C-25 ${-h}-10 ${-h} 5 0S35 ${h} 50 0 80 ${-h} 95 0 125 ${h} 140 0V130H-40z`;
+const STAGE = 106; // the drawing is 100 x 100 with 3 around it
+const share = (y) => `${(((y + 3) / STAGE) * 100).toFixed(2)}%`;
+
+/** Two equal waves side by side: sliding by one of them ends exactly where it began. */
+function wave(length, height, depth) {
+  const one = (x) => `C${x + length / 6} ${-height} ${x + length / 3} ${-height} ${x + length / 2} 0S${x + (length * 5) / 6} ${height} ${x + length} 0`;
+  return `M0 0${one(0)}${one(length)}V${depth}H0z`;
+}
+/** One sliding layer. The box starts CREST above the still surface, to leave room for the top of the wave. */
+const CREST = 12;
+const layer = (kind, { length, height, depth, fill, stage }) =>
+  `<svg class="wave ${kind}" viewBox="0 ${-CREST} ${length * 2} ${depth + CREST}" preserveAspectRatio="none" style="top:${((-CREST / stage) * 100).toFixed(2)}%;height:${(((depth + CREST) / stage) * 100).toFixed(2)}%"><path d="${wave(length, height, depth)}" ${fill}/></svg>`;
+/** Water is drawn again on every change; starting from the clock keeps the waves where they were. */
+const clock = (pace) => `--pace:${pace}s;--clock:-${(performance.now() / 1000).toFixed(2)}s`;
 
 /** Gradients and outlines used by all vessels, added to the page once. */
 export function installGlass() {
   const stops = (list) => list.map(([at, color, opacity = 1]) => `<stop offset="${at}" stop-color="${color}" stop-opacity="${opacity}"/>`).join('');
   document.body.insertAdjacentHTML('beforeend', `<svg class="glass-defs" width="0" height="0" aria-hidden="true"><defs>
-    <clipPath id="above-line"><rect x="-10" y="-20" width="120" height="${LINE + 20}"/></clipPath>
     <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">${stops([[0, '#fff'], [0.45, '#fff', 0.14], [1, '#fff', 0.72]])}</linearGradient>
     <radialGradient id="shine">${stops([[0, '#fff', 0.42], [1, '#fff', 0]])}</radialGradient>
     ${Object.entries(SHAPES).map(([key, d]) => {
       const { hi, lo } = LIQUIDS[key];
       return `<clipPath id="cut-${key}"><path d="${d}"/></clipPath>
-        <linearGradient id="fill-${key}" x1="0" y1="0" x2="0" y2="1">${stops([[0, hi], [0.55, lo], [1, lo]])}</linearGradient>
+        <clipPath id="mould-${key}" clipPathUnits="objectBoundingBox"><path d="${d}" transform="scale(${1 / STAGE}) translate(3 3)"/></clipPath>
+        <linearGradient id="fill-${key}" x1="0" y1="0" x2="0" y2="1">${stops([[0, hi], [0.72, lo], [1, lo]])}</linearGradient>
         <linearGradient id="pane-${key}" x1="0" y1="0" x2="1" y2="1">${stops([[0, '#fff', 0], [0.55, hi, 0.2], [1, lo, 0.34]])}</linearGradient>`;
     }).join('')}
   </defs></svg>`);
@@ -67,24 +82,27 @@ export function installGlass() {
 
 /** percent: signed distance from the expected price; null when there is nothing to compare; empty: no bill yet. */
 export function vessel(key, { percent = null, empty = false, line = false } = {}) {
-  const { hi, lo } = LIQUIDS[key];
+  const { hi, lo, pace } = LIQUIDS[key];
   const d = SHAPES[key];
   const move = percent ? Math.sign(percent) * Math.max(7, Math.min(REACH, Math.abs(percent) * 1.3)) : 0;
   const y = empty ? 88 : LINE - move;
-  const level = (fill) => `<g class="level" style="--y:${y.toFixed(1)}px">${fill}</g>`;
-  return `<span class="vessel" style="--hi:${hi};--lo:${lo}" aria-hidden="true"><svg viewBox="-3 -3 106 106">
-    <path class="back" d="${d}"/><path d="${d}" fill="url(#pane-${key})"/>
-    <g clip-path="url(#cut-${key})">
-      ${level(`<path d="${wave(-4)}" transform="translate(0 -3)" fill="${hi}" opacity=".5"/><path d="${wave(4)}" fill="url(#fill-${key})"/>`)}
-      ${move > 0 ? `<g clip-path="url(#above-line)">${level(`<path class="spill" d="${wave(4)}"/>`)}</g>` : ''}
+  const water = (kind, depth, fill) => layer(kind, { length: STAGE, height: 5, depth, fill, stage: STAGE });
+  const level = (layers) => `<span class="level" style="--y:${share(y)}">${layers}</span>`;
+  return `<span class="vessel" style="--hi:${hi};--lo:${lo};${clock(pace)}" aria-hidden="true">
+    <svg viewBox="-3 -3 106 106"><path class="back" d="${d}"/><path d="${d}" fill="url(#pane-${key})"/></svg>
+    <span class="liquid" style="clip-path:url(#mould-${key})">
+      ${level(water('far', 96, `fill="${hi}" opacity=".5"`) + water('near', 96, `fill="url(#fill-${key})"`))}
+      ${move > 0 ? `<span class="excess" style="clip-path:inset(0 0 ${(100 - parseFloat(share(LINE))).toFixed(2)}%)">${level(water('near', REACH + 12, 'class="spill"'))}</span>` : ''}
+    </span>
+    <svg class="front" viewBox="-3 -3 106 106"><g clip-path="url(#cut-${key})">
       <ellipse cx="68" cy="86" rx="42" ry="26" fill="url(#shine)"/>
       ${line ? `<path class="mark" d="M0 ${LINE}h100"/>` : ''}
       <g class="etched">${ETCHED[key] ?? ''}</g>
       <path class="depth" d="${d}" stroke-width="13"/><path class="depth" d="${d}" stroke-width="8"/>
       <path d="${d}" fill="none" stroke="url(#rim)" stroke-width="5.500"/>
     </g>
-    <path class="edge" d="${d}"/>
-  </svg></span>`;
+    <path class="edge" d="${d}"/></svg>
+  </span>`;
 }
 
 // ---------- the tank: a wide vessel that carries the headline amount ----------
@@ -99,7 +117,10 @@ function tankLevels(percent) {
   return percent > 0 ? { surface: FLOOR - gap, line: FLOOR } : { surface: FLOOR, line: FLOOR - gap };
 }
 
-const surfacePath = (h) => `M-120 0C-70 ${-h}-20 ${-h} 30 0S130 ${h} 180 0 280 ${-h} 330 0 430 ${h} 480 0V320H-120z`;
+const WAVE = 371; // a little wider than the tank, which may tilt
+const percentOf = (y) => (y / BOTTOM) * 100;
+const surfaceAt = (y, tilt = 0) => `translateY(${percentOf(y).toFixed(3)}%) rotate(${(tilt / 20).toFixed(3)}deg)`;
+const spillTo = (line) => `inset(0 0 ${(100 - percentOf(line)).toFixed(3)}%)`;
 const lineAt = (line) => (line == null ? -10 : line);
 
 const dyes = ({ hi, lo, tank: [top, bottom], ink }) => ({ '--hi': hi, '--lo': lo, '--top': top, '--bottom': bottom, '--on': ink });
@@ -109,13 +130,17 @@ export function tank(key, percent, body, extra = '') {
   const { surface, line } = tankLevels(percent);
   const id = `tank-${count += 1}`;
   const style = Object.entries(dyes(LIQUIDS[key])).map((pair) => pair.join(':')).join(';');
-  return `<div class="tank ${extra}" data-percent="${percent ?? ''}" style="${style}">
-    <svg viewBox="0 0 350 ${BOTTOM}" preserveAspectRatio="none" aria-hidden="true">
-      <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--top)"/><stop offset=".62" style="stop-color:var(--bottom)"/></linearGradient></defs>
-      <g data-surface transform="translate(0 ${surface})"><path d="${surfacePath(-11)}" transform="translate(0 -5)" style="fill:var(--hi)" opacity=".55"/><path d="${surfacePath(9)}" fill="url(#${id})"/></g>
-      <svg data-spill x="0" y="0" width="350" height="${percent > 0 ? line : 0}" overflow="hidden"><g data-surface transform="translate(0 ${surface})"><path class="spill" d="${surfacePath(9)}"/></g></svg>
-      <path data-line class="mark" d="M0 0H350" transform="translate(0 ${lineAt(line)})"/>
-    </svg>
+  const water = (kind, height, depth, fill) => layer(kind, { length: WAVE, height, depth, fill, stage: BOTTOM });
+  return `<div class="tank ${extra}" data-percent="${percent ?? ''}" style="${style};${clock(LIQUIDS.total.pace)}">
+    <div class="liquid" aria-hidden="true">
+      <div data-surface style="transform:${surfaceAt(surface)}">
+        ${water('far', 11, BOTTOM, 'style="fill:var(--hi)" opacity=".55"')}
+        <svg class="dye" width="0" height="0"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--top)"/><stop offset=".84" style="stop-color:var(--bottom)"/></linearGradient></defs></svg>
+        ${water('near', 9, BOTTOM, `fill="url(#${id})"`)}
+      </div>
+      <div data-spill style="clip-path:${spillTo(percent > 0 ? line : 0)}"><div data-surface style="transform:${surfaceAt(surface)}">${water('near', 9, 90, 'class="spill"')}</div></div>
+      <svg class="scale" viewBox="0 0 350 ${BOTTOM}" preserveAspectRatio="none"><path data-line class="mark" d="M0 0H350" transform="translate(0 ${lineAt(line)})"/></svg>
+    </div>
     <div class="tank-body">${body}</div>
   </div>`;
 }
@@ -137,9 +162,9 @@ function motions(element) {
   const start = tankLevels(percent);
   const now = { surface: start.surface, tilt: 0, line: lineAt(start.line), over: percent > 0 };
   const draw = () => {
-    surfaces.forEach((g) => g.setAttribute('transform', `translate(0 ${now.surface.toFixed(2)}) rotate(${(now.tilt / 20).toFixed(3)} 175 0)`));
+    surfaces.forEach((el) => { el.style.transform = surfaceAt(now.surface, now.tilt); });
     mark.setAttribute('transform', `translate(0 ${now.line.toFixed(2)})`);
-    spill.setAttribute('height', now.over ? Math.max(0, now.line).toFixed(2) : 0);
+    spill.style.clipPath = spillTo(now.over ? Math.max(0, now.line) : 0);
   };
   const drive = (name) => createMotion((value) => { now[name] = value; draw(); }, now[name]);
   const entry = { now, surface: drive('surface'), line: drive('line'), tilt: drive('tilt') };
