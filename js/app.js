@@ -1,10 +1,12 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, addDays, compare, compareBill, expectedAt, isISODate, latestBill,
-  newId, normalizeData, parseAmount, reminders, sortedBills, summarize, toISO, yearlyImpact,
+  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, KINDS, addDays, compare, compareBill, expectedAt, isISODate, monthsIn,
+  newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, summarize, toISO,
+  yearEnd, yearlyImpact,
 } from './model.js';
 import * as store from './store.js';
 import { buildICS } from './ics.js';
-import { glyphs, icons } from './icons.js';
+import { icons } from './icons.js';
+import { LIQUIDS, dyeTank, installGlass, pour, setTank, tank, tankSurface, vessel } from './glass.js';
 import { createMotion } from './motion.js';
 import { choose, openSheet, setError } from './sheet.js';
 
@@ -16,7 +18,7 @@ const toastBox = document.getElementById('toast');
 
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const CHART_BARS = 8;
-const RANGE = 30; // percent at which the comparison marks are full; the dial has one tick per percent
+const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
 
 let today = toISO(new Date());
 const state = { tab: 'services', serviceId: null, billId: null };
@@ -36,6 +38,8 @@ const formatter = (options) => new Intl.DateTimeFormat('he-IL', { ...options, ti
 const dayMonth = formatter({ day: 'numeric', month: 'long' });
 const dayMonthYear = formatter({ day: 'numeric', month: 'long', year: 'numeric' });
 const shortMonth = formatter({ month: 'short' });
+const shortMonthYear = formatter({ month: 'short', year: 'numeric' });
+const fullDate = formatter({ day: 'numeric', month: 'numeric', year: 'numeric' });
 const asDate = (iso) => new Date(`${iso}T00:00:00Z`);
 const fmtDate = (iso) => (iso.slice(0, 4) === today.slice(0, 4) ? dayMonth : dayMonthYear).format(asDate(iso));
 
@@ -56,56 +60,35 @@ function deltaText(c) {
 const percentText = (c) =>
   c.pct == null || c.state === 'same' || Math.abs(c.pct) >= 1000 ? '' : `<bdi dir="ltr" class="num">${c.pct > 0 ? '+' : '−'}${Math.round(Math.abs(c.pct))}%</bdi>`;
 
-function versusExpected(c) {
-  if (c.state === 'same') return 'כמו המחיר הצפוי';
-  return `${deltaText(c)} מהצפוי`;
-}
+/** What a comparison is made with: when equal, when different, and as a row label. */
+const AGAINST = {
+  expected: ['כמו המחיר שסוכם', 'מהמחיר שסוכם', 'המחיר שסוכם'],
+  estimate: ['כמו הסכום המשוער', 'מהמשוער', 'הסכום המשוער'],
+  previous: ['כמו החשבונית הקודמת', 'מהקודמת', 'החשבונית הקודמת'],
+  yearAgo: ['כמו בשנה שעברה', 'מהשנה שעברה', 'השנה שעברה'],
+  period: ['כמו בתקופה הקודמת', 'מהתקופה הקודמת', 'התקופה הקודמת'],
+};
+const versus = (c) => (c.state === 'same' ? AGAINST[c.against][0] : `${deltaText(c)} ${AGAINST[c.against][1]}`);
+const perMonth = (amount, months) => `${money(Math.round(amount / months))} לחודש`;
 
 /** Headline amount; long numbers step down a size instead of wrapping. */
-const headline = (n) => `<p class="total ${plainMoney(n).length > 7 ? 'long' : ''}">${money(n)}</p>`;
+const headline = (n) => {
+  const { length } = plainMoney(n);
+  return `<p class="total ${length > 8 ? 'longer' : length > 6 ? 'long' : ''}">${money(n)}</p>`;
+};
 
-const tile = (category) => `<span class="tile" data-category="${category}">${glyphs[category]}</span>`;
-
-const versusPrevious = (c) => (c.state === 'same' ? 'כמו החשבונית הקודמת' : `${deltaText(c)} מהקודמת`);
-
-/** Signed distance from the base in whole percents, from -RANGE to RANGE. */
+/** Signed distance from the base in whole percents, from -RANGE to RANGE; null when there is no base. */
 function offset(c) {
-  if (!c || c.state === 'same') return 0;
+  if (!c) return null;
+  if (c.state === 'same') return 0;
   if (c.pct == null) return RANGE;
   return Math.sign(c.pct) * Math.max(1, Math.min(RANGE, Math.round(Math.abs(c.pct))));
 }
 
-/** Small mark for lists. Like any number line it grows to the right, in Hebrew too. */
-function meter(c) {
-  if (!c) return '';
-  return `<span class="meter ${c.state}" style="--share:${(Math.abs(offset(c)) / RANGE).toFixed(3)}" aria-hidden="true"><i></i></span>`;
-}
-
-const TICKS = Array.from({ length: RANGE * 2 + 1 }, (_, i) => i - RANGE);
-
-/** The signature: a utility-meter dial. The top tick is the expected price, each tick is 1% away from it. */
-function gauge(c, body, extra = '') {
-  const n = offset(c);
-  const ticks = TICKS.map((t) => {
-    const size = t === 0 ? 'mid' : t % 10 === 0 ? 'major' : '';
-    const end = t === 0 ? 34 : t % 10 === 0 ? 27 : 23;
-    return `<line data-t="${t}" class="${size} ${isLit(t, n) ? 'on' : ''}" style="--i:${Math.abs(t)}"
-      x1="160" y1="10" x2="160" y2="${end}" transform="rotate(${(t * 3.1).toFixed(1)} 160 160)"/>`;
-  }).join('');
-  return `<div class="gauge ${c?.state ?? 'none'} ${extra}">
-    <svg viewBox="0 0 320 172" aria-hidden="true">${ticks}</svg>
-    <div class="gauge-body">${body}</div>
-  </div>`;
-}
-
-const isLit = (tick, n) => tick !== 0 && Math.sign(tick) === Math.sign(n) && Math.abs(tick) <= Math.abs(n);
-
-/** Moves an existing dial, so that ticks light up one by one while an amount is typed. */
-function setGauge(element, c) {
-  const n = offset(c);
-  element.classList.remove('over', 'under', 'same', 'none');
-  element.classList.add(c?.state ?? 'none');
-  element.querySelectorAll('line').forEach((l) => l.classList.toggle('on', isLit(Number(l.dataset.t), n)));
+/** The vessel of a service, filled by what it costs now. */
+function serviceVessel(service, line = false) {
+  const { amount, bill, main } = standing(service, today);
+  return vessel(service.category, { percent: offset(main), empty: amount == null || (service.kind === 'usage' && !bill), line });
 }
 
 // ---------- screens ----------
@@ -114,38 +97,45 @@ const screen = (title, content, lead = '') => `
   <header class="bar">${lead}<span class="bar-title" aria-hidden="true">${title}</span></header>
   <main class="content"><h1>${title}</h1>${content}</main>`;
 
-function rowComparison(service) {
-  const bill = latestBill(service);
-  if (!bill) return null;
-  const c = compareBill(service, bill);
-  return c.expected ?? c.previous;
+/** One line under the amount: a package that needs a call comes before the price difference. */
+function serviceNote(service, { amount, bill, main }) {
+  const reminder = reminders([service], today)[0];
+  const isTerm = service.kind === 'term';
+  let price;
+  if (amount == null) price = service.kind === 'usage' ? 'אין חשבונית' : 'חסר מחיר';
+  else if (service.kind === 'usage' && !bill) price = 'סכום משוער';
+  else if (service.kind === 'fixed' && !bill) price = 'מחיר קבוע';
+  else if (main) price = deltaText(main);
+  else price = isTerm ? `עד ${shortMonthYear.format(asDate(service.plan.endDate))}` : 'חשבונית ראשונה';
+  if (!reminder || reminder.status === 'later') return `<span class="service-note ${main?.state ?? ''}">${price}</span>`;
+  const plan = reminder.status === 'ended' ? (isTerm ? 'התקופה נגמרה' : 'החבילה נגמרה')
+    : reminder.status === 'due' ? (isTerm ? 'זמן לחדש' : 'להתקשר עכשיו') : `נגמר ${relativeDays(reminder.daysToEnd)}`;
+  return `<span class="service-note over">${plan}<span class="sr-only">, ${price}</span></span>`;
 }
 
-function serviceRow(service) {
-  const bill = latestBill(service);
-  const c = rowComparison(service);
-  const amount = bill ? bill.amount : expectedAt(service, today);
-  const sub = [service.provider, service.cycle > 1 ? CYCLES[service.cycle] : ''].filter(Boolean).map(esc).join(', ');
-  return `<li><button type="button" class="row service" data-action="open" data-id="${service.id}">
-    ${tile(service.category)}
-    <span class="row-main"><span class="row-name">${esc(service.name)}</span>${sub ? `<span class="row-sub">${sub}</span>` : ''}</span>
-    <span class="row-end">
-      <span class="row-amount">${amount == null ? '' : money(amount)}</span>
-      <span class="row-delta ${c?.state ?? ''}">${c ? deltaText(c) : bill ? 'חשבונית ראשונה' : 'אין חשבונית'}</span>
-    </span>
-    ${meter(c)}
+function serviceTile(service) {
+  const now = standing(service, today);
+  const { amount, bill } = now;
+  return `<li><button type="button" class="service" data-action="open" data-id="${service.id}">
+    ${serviceVessel(service, true)}
+    <span class="service-name">${esc(service.name)}</span>
+    <span class="service-amount ${service.kind === 'usage' && !bill ? 'pending' : ''} ${amount != null && plainMoney(amount).length > 7 ? 'long' : ''}">${amount == null ? '' : money(amount)}</span>
+    ${serviceNote(service, now)}
   </button></li>`;
 }
 
+const periodWord = (service) => (service.kind === 'term' ? 'התקופה' : 'החבילה');
+
 function attentionText({ service, status, days, daysToEnd }) {
+  const what = periodWord(service);
   const { endDate, nextPrice } = service.plan;
   if (status === 'ended') {
     return nextPrice == null
-      ? `החבילה נגמרה ב-${fmtDate(endDate)}`
+      ? `${what} נגמרה ב-${fmtDate(endDate)}`
       : `החבילה נגמרה ב-${fmtDate(endDate)}, המחיר עכשיו ${money(nextPrice)}`;
   }
   if (status === 'due') {
-    return `הגיע הזמן להתקשר. החבילה נגמרת ${relativeDays(daysToEnd)}`;
+    return `${service.kind === 'term' ? 'הגיע הזמן לחדש' : 'הגיע הזמן להתקשר'}. ${what} נגמרת ${relativeDays(daysToEnd)}`;
   }
   return `להתקשר ב-${fmtDate(service.plan.contactDate)}, ${relativeDays(days)}`;
 }
@@ -173,33 +163,24 @@ function servicesScreen() {
       <p class="lead">בוחרים שירות, מזינים כמה הוא אמור לעלות, ומשווים כל חשבונית שמגיעה.</p>
       <ul class="starters">${starters.map((key) => `
         <li><button type="button" data-action="new-service" data-category="${key}">
-          ${tile(key)}<span>${CATEGORIES[key].label}</span>
+          ${vessel(key)}<span>${CATEGORIES[key].label}</span>
         </button></li>`).join('')}</ul>`, themeButton());
   }
   const sum = summarize(services, today);
-  const urgent = reminders(services, today).filter((r) => r.status !== 'later');
-  const mixed = services.some((s) => s.cycle > 1);
+  const mixed = services.some((s) => s.kind === 'term' || s.cycle > 1);
   return screen('שירותים', `
     ${installNotice()}
-    <section class="summary" aria-label="סיכום חודשי">
-      ${gauge(sum.comparison, `
-        <p class="gauge-label">בממוצע לחודש</p>
+    <section aria-label="סיכום חודשי">
+      ${tank('total', offset(sum.comparison), `
+        <p class="tank-label">בממוצע לחודש</p>
         ${sum.counted ? headline(Math.round(sum.total)) : '<p class="total">—</p>'}
-        ${sum.comparison ? `<p class="gauge-delta">${versusExpected({ ...sum.comparison, diff: Math.round(sum.comparison.diff) })}</p>` : ''}`)}
+        ${sum.comparison ? `<p class="tank-note">${sum.comparison.state === 'same' ? 'כמו הרגיל' : `${deltaText({ ...sum.comparison, diff: Math.round(sum.comparison.diff) })} מהרגיל`}</p>` : ''}`)}
     </section>
-    ${urgent.length ? `<h2 class="group-title">דורש טיפול</h2>
-      <ul class="group">${urgent.map((r) => `
-        <li><button type="button" class="row" data-action="open" data-id="${r.service.id}">
-          ${tile(r.service.category)}
-          <span class="row-main"><span class="row-name">${esc(r.service.name)}</span>
-          <span class="row-sub ${r.status === 'soon' ? '' : 'alert'}">${attentionText(r)}</span></span>
-          <span class="chevron">${icons.forward}</span>
-        </button></li>`).join('')}</ul>` : ''}
-    <h2 class="group-title">החשבונית האחרונה</h2>
-    <ul class="group">${services.map(serviceRow).join('')}
-      <li><button type="button" class="row link" data-action="new-service">הוספת שירות</button></li>
+    <h2 class="sr-only">כמה עולה כל שירות</h2>
+    <ul class="shelf">${services.map(serviceTile).join('')}
+      <li><button type="button" class="service new" data-action="new-service"><span class="vessel">${icons.plus}</span><span class="service-name">הוספת שירות</span></button></li>
     </ul>
-    <p class="footnote">הקו באמצע הוא המחיר הצפוי, וכל שנתה במחוון היא 1% ממנו.${mixed ? ' בסכום לחודש, חיוב דו-חודשי או ארוך יותר מחולק לפי מספר החודשים.' : ''}</p>`, themeButton());
+    <p class="footnote">הקו המקווקו הוא הסכום הרגיל: המחיר שסוכם, ובחשבון לפי שימוש אותה עונה בשנה שעברה או החשבונית הקודמת. נוזל שעבר אותו נצבע באדום.${mixed ? ' בסכום לחודש, חיוב לתקופה ארוכה מחולק לפי מספר החודשים.' : ''}</p>`, themeButton());
 }
 
 function planActions(r) {
@@ -209,38 +190,47 @@ function planActions(r) {
   return `<div class="actions">
     ${service.phone ? `<a class="pill primary" href="tel:${esc(service.phone.replace(/[^\d+*#]/g, '').replaceAll('#', '%23'))}">התקשרות</a>` : ''}
     ${contactDate >= today ? `<button type="button" class="pill" data-action="calendar" ${id}>הוספה ליומן</button>` : ''}
-    <button type="button" class="pill" data-action="edit-service" ${id}>עדכון חבילה</button>
+    ${service.kind === 'term'
+      ? `<button type="button" class="pill ${service.phone ? '' : 'primary'}" data-action="renew" ${id}>חידוש</button>`
+      : `<button type="button" class="pill" data-action="edit-service" ${id}>עדכון חבילה</button>`}
     ${status === 'ended' && nextPrice != null ? `<button type="button" class="pill" data-action="accept-price" ${id}>להישאר במחיר החדש</button>` : ''}
   </div>`;
 }
 
 function planFacts(service) {
-  const { endDate, contactDate, nextPrice } = service.plan;
+  const { startDate, endDate, contactDate, nextPrice } = service.plan;
   const impact = yearlyImpact(service);
   const price = (label, value, tone = '') => `<div class="${tone}"><dt>${label}</dt><dd>${value}</dd></div>`;
-  return `<dl class="prices">
+  // A period always shows its years: 18 January to 17 January says nothing.
+  const written = (date) => (service.kind === 'term' ? dayMonthYear.format(asDate(date)) : fmtDate(date));
+  const fact = (label, date) => `<div class="fact"><dt>${label}</dt><dd>${written(date)}</dd></div>`;
+  if (service.kind === 'term') {
+    return `${service.expected == null ? '' : `<dl class="prices">
+        ${price('לכל התקופה', money(service.expected))}
+        ${price('לחודש', money(Math.round(service.expected / monthsIn(startDate, endDate))))}
+      </dl>`}
+      <dl class="facts">${fact('תחילת התקופה', startDate)}${fact('סיום התקופה', endDate)}${fact('לחדש עד', contactDate)}</dl>`;
+  }
+  return `${service.kind === 'usage' && nextPrice == null ? '' : `<dl class="prices">
       ${service.expected == null ? '' : price('בחבילה', money(service.expected))}
       ${price('אחרי הסיום', nextPrice == null ? 'לא ידוע' : money(nextPrice))}
       ${impact ? price(impact > 0 ? 'תוספת בשנה' : 'חיסכון בשנה', money(Math.abs(impact)), impact > 0 ? 'over' : 'under') : ''}
-    </dl>
-    <dl class="facts">
-      <div class="fact"><dt>ליצור קשר עד</dt><dd>${fmtDate(contactDate)}</dd></div>
-      <div class="fact"><dt>סיום החבילה</dt><dd>${fmtDate(endDate)}</dd></div>
-    </dl>`;
+    </dl>`}
+    <dl class="facts">${fact('ליצור קשר עד', contactDate)}${fact('סיום החבילה', endDate)}</dl>`;
 }
 
 function remindersScreen() {
   const list = reminders(store.getData().services, today);
   if (!list.length) {
     return screen('תזכורות', `<div class="empty">
-      <p class="empty-title">אין חבילות עם תאריך סיום</p>
-      <p>כשמוסיפים לשירות תאריך סיום, התזכורת ליצור קשר עם הספק מופיעה כאן.</p>
+      <p class="empty-title">אין תאריכי סיום</p>
+      <p>כשמוסיפים תאריך סיום לחבילה או לביטוח, התזכורת לחדש או ליצור קשר מופיעה כאן.</p>
     </div>`);
   }
   return screen('תזכורות', `<ul class="cards">${list.map((r) => `
     <li class="card">
       <button type="button" class="row" data-action="open" data-id="${r.service.id}">
-        ${tile(r.service.category)}
+        ${serviceVessel(r.service)}
         <span class="row-main"><span class="row-name">${esc(r.service.name)}</span>
         <span class="row-sub ${r.status === 'due' || r.status === 'ended' ? 'alert' : ''}">${attentionText(r)}</span></span>
         <span class="chevron">${icons.forward}</span>
@@ -274,18 +264,24 @@ function settingsScreen() {
 function chart(service, bills, selected) {
   if (bills.length < 2) return '';
   const shown = bills.slice(0, CHART_BARS).reverse();
-  const base = expectedAt(service, bills[0].date);
-  const max = Math.max(...shown.map((b) => b.amount), base ?? 0) || 1;
+  const agreed = service.kind === 'fixed' ? expectedAt(service, today) : null;
+  const max = Math.max(...shown.map((b) => b.amount), agreed ?? 0) || 1;
+  const column = (b) => {
+    const { main } = compareBill(service, b);
+    const over = main?.state === 'over'
+      ? `<b style="--from:${(main.base / max).toFixed(4)};--h:${(b.amount / max).toFixed(4)}"></b>` : '';
+    return `<button type="button" class="column" data-action="select-bill" data-bill="${b.id}"
+        aria-pressed="${b.id === selected?.id}" aria-label="${fmtDate(b.date)}, ${plainMoney(b.amount)}">
+        <span class="column-area"><span class="tube"><i style="--h:${(b.amount / max).toFixed(4)}"></i>${over}</span></span>
+        <span class="column-label">${shortMonth.format(asDate(b.date))}</span>
+      </button>`;
+  };
   return `<div class="chart" role="group" aria-label="חשבוניות אחרונות, מהישנה לחדשה">
     <div class="plot">
-      ${base == null ? '' : `<span class="baseline" style="--at:${(base / max).toFixed(4)}"></span>`}
-      ${shown.map((b) => `<button type="button" class="column" data-action="select-bill" data-bill="${b.id}"
-        aria-pressed="${b.id === selected.id}" aria-label="${fmtDate(b.date)}, ${plainMoney(b.amount)}">
-        <span class="column-area"><i style="--h:${(b.amount / max).toFixed(4)}"></i></span>
-        <span class="column-label">${shortMonth.format(asDate(b.date))}</span>
-      </button>`).join('')}
+      ${agreed == null ? '' : `<span class="baseline" style="--at:${(agreed / max).toFixed(4)}"></span>`}
+      ${shown.map(column).join('')}
     </div>
-    ${base == null ? '' : `<p class="chart-key"><i></i>המחיר הצפוי, ${money(base)}</p>`}
+    ${agreed == null ? '' : `<p class="chart-key"><i></i>המחיר שסוכם, ${money(agreed)}</p>`}
   </div>`;
 }
 
@@ -294,54 +290,85 @@ function comparisonRow(label, c, detail) {
     <dd class="${c.state}">${deltaText(c)} <span class="percent">${percentText(c)}</span></dd></div>`;
 }
 
+const billList = (title, bills, name) => (bills.length ? `<h2 class="group-title">${title}</h2>
+    <ul class="group">${bills.map((b) => `<li><button type="button" class="row bill" data-action="edit-bill" data-bill="${b.id}">
+      <span class="row-main">${name(b)}</span>${money(b.amount)}<span class="chevron">${icons.forward}</span>
+    </button></li>`).join('')}</ul>` : '');
+
+/** Comparison rows of one bill or period; the one that matters comes first. */
+function comparisons(c) {
+  const row = (key, value) => value && comparisonRow(`מול ${AGAINST[key][2]}`, value,
+    [money(value.base), value.bill && fmtDate(value.bill.date)].filter(Boolean).join(', '));
+  const rest = [[c.main?.against === 'estimate' ? 'estimate' : 'expected', c.expected], ['previous', c.previous], ['yearAgo', c.yearAgo]]
+    .filter(([key]) => key !== c.main?.against);
+  return [c.main && row(c.main.against, c.main), ...rest.map(([key, value]) => row(key, value))].filter(Boolean);
+}
+
+function billHero(service, bill) {
+  const c = compareBill(service, bill);
+  return {
+    percent: offset(c.main), label: fmtDate(bill.date), amount: bill.amount,
+    note: c.main ? versus(c.main) : 'חשבונית ראשונה',
+    lines: comparisons(service.kind === 'usage' && c.main?.against !== 'estimate' ? { ...c, expected: null } : c),
+    hint: 'בחשבונית הבאה תופיע כאן השוואה.',
+  };
+}
+
+function priceHero(service, now) {
+  const { amount, months, main } = now;
+  if (service.kind === 'term') {
+    return {
+      percent: offset(main), label: 'לכל התקופה', amount,
+      note: main ? versus(main) : amount == null ? '' : perMonth(amount, months),
+      lines: main ? comparisons({ main }) : [],
+    };
+  }
+  if (service.kind === 'fixed') {
+    return {
+      percent: offset(main), label: 'מחיר קבוע', amount, note: amount == null ? '' : CYCLES[service.cycle],
+      lines: [], hint: 'אין צורך להזין כל חיוב. מוסיפים חשבונית רק כשהסכום השתנה.', add: true,
+    };
+  }
+  return {
+    percent: null, label: 'סכום משוער', amount, note: '',
+    lines: [], hint: 'כשמגיעה חשבונית מזינים את הסכום, והבאות יושוו אליה.', add: true,
+  };
+}
+
 function detailView(service) {
+  const isTerm = service.kind === 'term';
   const bills = sortedBills(service);
-  const selected = bills.find((b) => b.id === state.billId) ?? bills[0];
+  const now = standing(service, today);
+  const selected = isTerm ? null : bills.find((b) => b.id === state.billId) ?? now.bill;
   const reminder = reminders([service], today)[0];
-  const expected = expectedAt(service, today);
   const lead = `<button type="button" class="text-button back" data-action="back">${icons.back}<span>חזרה</span></button>
     <button type="button" class="text-button edit" data-action="edit-service" data-id="${service.id}">עריכה</button>`;
 
-  let hero;
-  if (selected) {
-    const c = compareBill(service, selected);
-    const lines = [
-      c.expected && comparisonRow('מול הצפוי', c.expected, money(c.expected.base)),
-      c.previous && comparisonRow('מול הקודמת', c.previous, `${money(c.previous.base)}, ${fmtDate(c.previous.bill.date)}`),
-      c.yearAgo && comparisonRow('מול שנה קודמת', c.yearAgo, `${money(c.yearAgo.base)}, ${fmtDate(c.yearAgo.bill.date)}`),
-    ].filter(Boolean);
-    hero = `<section class="card bill-card">
-      ${gauge(c.expected ?? c.previous, `
-        <p class="gauge-label">${fmtDate(selected.date)}</p>
-        ${headline(selected.amount)}
-        <p class="gauge-delta">${c.expected ? versusExpected(c.expected) : c.previous ? versusPrevious(c.previous) : 'חשבונית ראשונה'}</p>`)}
-      ${lines.length ? `<dl class="facts">${lines.join('')}</dl>` : '<p class="hint">בחשבונית הבאה תופיע כאן השוואה.</p>'}
-      ${chart(service, bills, selected)}
-    </section>`;
-  } else {
-    hero = `<section class="card bill-card">
-      ${gauge(null, `<p class="gauge-label">מחיר צפוי</p>
-        ${expected == null ? '<p class="total long">לא הוגדר</p>' : headline(expected)}`)}
-      <p class="hint">${expected == null ? 'מזינים את החשבונית הראשונה, והבאות יושוו אליה.' : 'מזינים חשבונית ורואים מיד אם היא תואמת.'}</p>
-      <div class="actions"><button type="button" class="pill primary" data-action="new-bill">הוספת חשבונית</button></div>
-    </section>`;
-  }
+  const hero = selected ? billHero(service, selected) : priceHero(service, now);
+  const card = [
+    hero.lines.length ? `<dl class="facts">${hero.lines.join('')}</dl>` : hero.hint ? `<p class="hint">${hero.hint}</p>` : '',
+    hero.add ? '<div class="actions"><button type="button" class="pill primary" data-action="new-bill">הוספת חשבונית</button></div>' : '',
+    isTerm ? '' : chart(service, bills, selected),
+  ].join('');
 
-  const meta = [service.provider, CYCLES[service.cycle]].filter(Boolean).map(esc).join(', ');
+  const status = reminder && reminder.status !== 'later'
+    ? `<p class="plan-status ${reminder.status === 'soon' ? '' : 'alert'}">${attentionText(reminder)}</p>` : '';
+  const meta = [service.provider, isTerm ? KINDS.term : service.kind === 'usage' ? `${KINDS.usage}, ${CYCLES[service.cycle]}` : CYCLES[service.cycle]]
+    .filter(Boolean).map(esc).join(', ');
   return `
     <header class="bar">${lead}<span class="bar-title" aria-hidden="true">${esc(service.name)}</span></header>
     <main class="content">
-      <div class="title-row">${tile(service.category)}<div><h1>${esc(service.name)}</h1><p>${meta}</p></div></div>
-      ${hero}
-      <h2 class="group-title">חבילה</h2>
+      <div class="title-row"><div><h1>${esc(service.name)}</h1><p>${meta}</p></div></div>
+      ${tank(service.category, hero.percent, `<p class="tank-label">${hero.label}</p>
+        ${hero.amount == null ? '<p class="total word">לא הוגדר</p>' : headline(hero.amount)}
+        <p class="tank-note">${hero.note}</p>`)}
+      ${card ? `<section class="card bill-card" style="--hi:${LIQUIDS[service.category].hi};--lo:${LIQUIDS[service.category].lo}">${card}</section>` : ''}
+      <h2 class="group-title">${isTerm ? 'התקופה הנוכחית' : 'חבילה'}</h2>
       ${reminder
-        ? `<section class="card">${reminder.status === 'later' ? '' : `<p class="plan-status ${reminder.status === 'soon' ? '' : 'alert'}">${attentionText(reminder)}</p>`}
-            ${planFacts(service)}${planActions(reminder)}</section>`
+        ? `<section class="card">${status}${planFacts(service)}${planActions(reminder)}</section>`
         : `<ul class="group"><li><button type="button" class="row link" data-action="add-plan" data-id="${service.id}">הוספת תאריך סיום לחבילה</button></li></ul>`}
-      ${bills.length ? `<h2 class="group-title">כל החשבוניות</h2>
-        <ul class="group">${bills.map((b) => `<li><button type="button" class="row bill" data-action="edit-bill" data-bill="${b.id}">
-          <span class="row-main">${fmtDate(b.date)}</span>${money(b.amount)}<span class="chevron">${icons.forward}</span>
-        </button></li>`).join('')}</ul>` : ''}
+      ${billList('תקופות קודמות', pastPeriods(service), (b) => `${fullDate.format(asDate(b.date))} עד ${fullDate.format(asDate(b.endDate))}`)}
+      ${billList(isTerm ? 'חשבוניות' : 'כל החשבוניות', bills, (b) => fmtDate(b.date))}
     </main>`;
 }
 
@@ -357,6 +384,24 @@ function paint(element, html) {
   updateBar(element);
 }
 
+const lastLevel = new Map();
+/** Lets the liquid move from the level seen last on this screen to the one just drawn. */
+function settle(element, key, fromEmpty = false) {
+  const box = element.querySelector('.tank');
+  if (!box) return lastLevel.delete(key);
+  if (fromEmpty) pour(box);
+  else if (lastLevel.has(key)) pour(box, lastLevel.get(key));
+  lastLevel.set(key, tankSurface(box));
+}
+
+let filling;
+/** The vessels fill once when a tab opens, not on every update. */
+function fillShelf() {
+  clearTimeout(filling);
+  rootScreen.classList.add('filling');
+  filling = setTimeout(() => rootScreen.classList.remove('filling'), 1600);
+}
+
 function updateBar(element) {
   element.classList.toggle('scrolled', element.scrollTop > 44);
 }
@@ -366,6 +411,12 @@ dock.innerHTML = `
   <nav class="tabs" aria-label="ניווט ראשי"><span class="tab-pill" aria-hidden="true"></span>${TABS.map(([key, label]) => `
     <button type="button" data-action="tab" data-tab="${key}">${icons[key]}<span>${label}</span></button>`).join('')}</nav>
   <button type="button" class="add" data-action="add">${icons.plus}</button>`;
+
+/** What the plus button does here: a term gets a new period, anything else gets a bill. */
+function addTarget() {
+  if (state.serviceId && store.getService(state.serviceId)?.kind === 'term') return 'renew';
+  return store.getData().services.some((s) => s.kind !== 'term') ? 'bill' : 'service';
+}
 
 /** Updates the dock in place, so that the selection slides from tab to tab. */
 function renderDock() {
@@ -381,13 +432,18 @@ function renderDock() {
     dock.querySelector('[data-tab=reminders]').insertAdjacentHTML('beforeend',
       `<b class="badge"><span class="sr-only">דורשות טיפול: </span>${urgent}</b>`);
   }
-  dock.querySelector('.add').setAttribute('aria-label', services.length ? 'הוספת חשבונית' : 'הוספת שירות');
+  dock.querySelector('.add').setAttribute('aria-label', { bill: 'הוספת חשבונית', renew: 'חידוש התקופה', service: 'הוספת שירות' }[addTarget()]);
 }
 
-function render() {
+function render({ entering = false } = {}) {
   paint(rootScreen, SCREENS[state.tab]());
+  if (entering) fillShelf();
+  settle(rootScreen, state.tab, entering);
   const service = state.serviceId && store.getService(state.serviceId);
-  if (service) paint(detailScreen, detailView(service));
+  if (service) {
+    paint(detailScreen, detailView(service));
+    settle(detailScreen, service.id);
+  }
   renderDock();
 }
 
@@ -404,8 +460,10 @@ function showDetail(id, animate = true) {
   state.billId = null;
   detailScreen.hidden = false;
   paint(detailScreen, detailView(store.getService(id)));
+  settle(detailScreen, id, true);
   detailScreen.scrollTop = 0;
   updateBar(detailScreen);
+  renderDock();
   rootScreen.inert = true;
   if (wasHidden) push.set(stage.clientWidth);
   if (animate) push.to(0, { response: 0.38 });
@@ -416,6 +474,7 @@ function hideDetail(animate = true) {
   if (!state.serviceId) return;
   const id = state.serviceId;
   state.serviceId = null;
+  renderDock();
   rootScreen.inert = false;
   const finish = () => {
     detailScreen.hidden = true;
@@ -437,7 +496,7 @@ function applyRoute(animate) {
   const tab = Object.hasOwn(SCREENS, name ?? '') ? name : 'services';
   if (tab !== state.tab) {
     state.tab = tab;
-    render();
+    render({ entering: true });
     rootScreen.scrollTop = 0;
   }
 }
@@ -509,58 +568,121 @@ function readAmount(form, name, { required = false } = {}) {
   return { ok: value != null, value };
 }
 
-function serviceForm({ service = null, category = null, withPlan = false } = {}) {
+const KIND_FORM = {
+  usage: { price: 'סכום משוער', hint: 'לא חובה', contact: 'ליצור קשר עד', end: 'סיום החבילה' },
+  fixed: { price: 'מחיר', hint: '₪', contact: 'ליצור קשר עד', end: 'סיום החבילה' },
+  term: { price: 'מחיר לכל התקופה', hint: '₪', contact: 'תזכורת לחידוש', end: 'עד תאריך' },
+};
+
+/** New service, edit, or `renew`: the next period of a term, prefilled from where the current one ends. */
+function serviceForm({ service = null, category = null, withPlan = false, renew = false } = {}) {
   const cat = service?.category ?? category ?? 'electricity';
+  const startKind = service?.kind ?? CATEGORIES[cat].kind;
   // After a package ended its follow-up price is the real one, so that is what gets edited.
-  const expected = service ? expectedAt(service, today) : null;
-  const plan = service?.plan;
+  const expected = service && !renew ? expectedAt(service, today) : null;
+  let plan = service?.plan;
+  if (renew) {
+    const startDate = addDays(plan.endDate, 1);
+    const endDate = yearEnd(startDate);
+    plan = { startDate, endDate, contactDate: addDays(endDate, -DEFAULT_LEAD_DAYS), nextPrice: null };
+  }
   const limited = Boolean(plan) || withPlan;
+  let kindTouched = Boolean(service);
   let cycleTouched = Boolean(service);
-  let contactTouched = Boolean(plan);
+  let endTouched = Boolean(plan) && !renew;
+  let contactTouched = Boolean(plan) && !renew;
   let lastCategory = cat;
 
-  const showPlan = (form) => { form.querySelector('[data-plan]').hidden = !form.elements.limited.checked; };
+  /** Shows only the fields this kind of charge needs. */
+  const arrange = (form) => {
+    const f = form.elements;
+    const kind = f.kind.value;
+    const words = KIND_FORM[kind];
+    form.dataset.kind = kind;
+    form.querySelectorAll('[data-for]').forEach((el) => { el.hidden = !el.dataset.for.split(' ').includes(kind); });
+    form.querySelector('[data-plan]').hidden = kind !== 'term' && !f.limited.checked;
+    for (const [name, key] of [['expected', 'price'], ['endDate', 'end'], ['contactDate', 'contact']]) {
+      f[name].closest('.field').querySelector('.field-label').textContent = words[key];
+    }
+    f.expected.placeholder = words.hint;
+    explain(form);
+  };
+
+  const explain = (form) => {
+    const f = form.elements;
+    const note = form.querySelector('[data-note]');
+    if (f.kind.value === 'usage') {
+      note.textContent = 'את הסכום מזינים כשמגיעה חשבונית. היא מושווית לאותה עונה בשנה שעברה, ועד שיש כזו, לחשבונית הקודמת.';
+    } else if (f.kind.value === 'fixed') {
+      note.textContent = 'המחיר לחיוב אחד. מזינים אותו פעם אחת, וחשבונית מוסיפים רק כשהסכום השתנה.';
+    } else {
+      const amount = parseAmount(f.expected.value);
+      const [from, to] = [f.startDate.value, f.endDate.value];
+      const dated = isISODate(from) && isISODate(to) && from <= to;
+      const change = renew ? compare(amount, service.expected) : null;
+      note.innerHTML = amount != null && dated
+        ? [perMonth(amount, monthsIn(from, to)), change && versus({ ...change, against: 'period' })].filter(Boolean).join(', ')
+        : renew && service.expected != null ? `התקופה הקודמת: ${money(service.expected)}`
+          : 'המחיר לכל התקופה, גם אם משלמים בתשלומים. בסכום לחודש הוא מחולק לפי מספר החודשים.';
+    }
+  };
 
   openSheet({
-    title: service ? 'עריכת שירות' : 'שירות חדש',
-    save: 'שמירת השירות',
+    title: renew ? `חידוש ${service.name}` : service ? 'עריכת שירות' : 'שירות חדש',
+    save: renew ? 'שמירת החידוש' : 'שמירת השירות',
     body: `
-      <div class="fields">
-        ${field('סוג', `<select name="category">${options(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label]), cat)}</select>`)}
+      <fieldset class="kinds" ${renew ? 'hidden' : ''}><legend class="sr-only">סוג השירות</legend>${Object.entries(CATEGORIES).map(([key, { label }]) => `
+        <label><input type="radio" name="category" value="${key}" ${key === cat ? 'checked' : ''} />${vessel(key)}<span>${label}</span></label>`).join('')}</fieldset>
+      <div class="fields" ${renew ? 'hidden' : ''}>
         ${field('שם', `<input name="name" maxlength="60" value="${esc(service?.name ?? CATEGORIES[cat].label)}" />`)}
         ${field('ספק', `<input name="provider" maxlength="60" placeholder="לא חובה" value="${esc(service?.provider ?? '')}" />`)}
         ${field('טלפון', `<input name="phone" type="tel" dir="ltr" maxlength="24" placeholder="לא חובה" value="${esc(service?.phone ?? '')}" />`)}
       </div>
+      <fieldset class="segments charge" ${renew ? 'hidden' : ''}><legend class="sr-only">איך מחייבים</legend>${Object.entries(KINDS).map(([key, label]) => `
+        <label><input type="radio" name="kind" value="${key}" ${key === startKind ? 'checked' : ''} /><span>${label}</span></label>`).join('')}</fieldset>
       <div class="fields">
-        ${field('מחיר צפוי', amountInput('expected', expected))}
-        ${field('חיוב', `<select name="cycle">${options(Object.entries(CYCLES), service?.cycle ?? CATEGORIES[cat].cycle)}</select>`)}
+        ${field('מחיר', amountInput('expected', expected))}
+        <div data-for="usage fixed">${field('חיוב', `<select name="cycle">${options(Object.entries(CYCLES), service?.cycle ?? CATEGORIES[cat].cycle)}</select>`)}</div>
       </div>
-      <p class="footnote">המחיר לחיוב אחד. כל חשבונית תושווה אליו.</p>
+      <p class="footnote" data-note aria-live="polite"></p>
       <div class="fields">
-        <label class="field"><span class="field-label">החבילה מוגבלת בזמן</span>
-          <input type="checkbox" role="switch" class="switch" name="limited" ${limited ? 'checked' : ''} /></label>
+        <div data-for="usage fixed"><label class="field"><span class="field-label">החבילה מוגבלת בזמן</span>
+          <input type="checkbox" role="switch" class="switch" name="limited" ${limited ? 'checked' : ''} /></label></div>
         <div data-plan>
+          <div data-for="term">${field('מתאריך', `<input type="date" name="startDate" value="${plan?.startDate ?? ''}" />`)}</div>
           ${field('סיום החבילה', `<input type="date" name="endDate" value="${plan?.endDate ?? ''}" />`)}
-          ${field('מחיר אחרי הסיום', amountInput('nextPrice', plan?.nextPrice))}
+          <div data-for="fixed">${field('מחיר אחרי הסיום', amountInput('nextPrice', plan?.nextPrice))}</div>
           ${field('ליצור קשר עד', `<input type="date" name="contactDate" value="${plan?.contactDate ?? ''}" />`)}
         </div>
       </div>
-      ${service ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת השירות</button></div>' : ''}`,
-    onReady: showPlan,
+      ${service && !renew ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת השירות</button></div>' : ''}`,
+    onReady(form) {
+      arrange(form);
+      if (renew) return;
+      const row = form.querySelector('.kinds');
+      const picked = row.querySelector(':checked').parentElement;
+      row.scrollLeft += picked.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - picked.offsetWidth) / 2;
+    },
     onInput(form, target) {
       const f = form.elements;
-      if (target.name === 'limited') showPlan(form);
+      if (target.name === 'kind') kindTouched = true;
       if (target.name === 'cycle') cycleTouched = true;
+      if (target.name === 'endDate') endTouched = Boolean(target.value);
       if (target.name === 'contactDate') contactTouched = Boolean(target.value);
       if (target.name === 'category') {
         if (!f.name.value.trim() || f.name.value === CATEGORIES[lastCategory].label) f.name.value = CATEGORIES[target.value].label;
         if (!cycleTouched) f.cycle.value = CATEGORIES[target.value].cycle;
+        if (!kindTouched) f.kind.value = CATEGORIES[target.value].kind;
         lastCategory = target.value;
       }
-      if (target.name === 'endDate' && !contactTouched && isISODate(target.value)) {
-        const lead = addDays(target.value, -DEFAULT_LEAD_DAYS);
-        f.contactDate.value = lead < today && target.value >= today ? today : lead;
+      if (target.name === 'startDate' && !endTouched && isISODate(target.value)) f.endDate.value = yearEnd(target.value);
+      if (['startDate', 'endDate'].includes(target.name) && !contactTouched && isISODate(f.endDate.value)) {
+        const end = f.endDate.value;
+        const lead = addDays(end, -DEFAULT_LEAD_DAYS);
+        f.contactDate.value = lead < today && end >= today ? today : lead;
       }
+      if (['kind', 'category', 'limited'].includes(target.name)) arrange(form);
+      else explain(form);
     },
     async onClick(form, target, close) {
       if (!target.closest('[data-delete]')) return;
@@ -579,32 +701,55 @@ function serviceForm({ service = null, category = null, withPlan = false } = {})
     },
     onSave(form) {
       const f = form.elements;
+      const kind = f.kind.value;
+      const isTerm = kind === 'term';
       const name = f.name.value.trim();
       if (!name) setError(form, 'name', 'חסר שם');
-      const price = readAmount(form, 'expected');
+      const price = readAmount(form, 'expected', { required: isTerm });
       let ok = Boolean(name) && price.ok;
       let nextPlan = null;
-      if (f.limited.checked) {
+      if (isTerm || f.limited.checked) {
         const endDate = f.endDate.value;
-        const next = readAmount(form, 'nextPrice');
+        const startDate = f.startDate.value;
+        // A follow-up price has no field for usage, but one that was saved before is not thrown away.
+        const next = kind === 'fixed' ? readAmount(form, 'nextPrice') : { ok: true, value: isTerm ? null : service?.plan?.nextPrice ?? null };
         ok &&= next.ok;
+        if (isTerm && !isISODate(startDate)) {
+          setError(form, 'startDate', 'חסר תאריך התחלה');
+          ok = false;
+        }
         if (!isISODate(endDate)) {
           setError(form, 'endDate', 'חסר תאריך סיום');
           ok = false;
         } else {
-          const contactDate = f.contactDate.value || addDays(endDate, -DEFAULT_LEAD_DAYS);
-          if (contactDate > endDate) {
-            setError(form, 'contactDate', 'צריך להיות לפני סיום החבילה');
+          if (isTerm && startDate > endDate) {
+            setError(form, 'endDate', 'צריך להיות אחרי תאריך ההתחלה');
             ok = false;
           }
-          nextPlan = { endDate, contactDate, nextPrice: next.value };
+          const contactDate = f.contactDate.value || addDays(endDate, -DEFAULT_LEAD_DAYS);
+          if (contactDate > endDate) {
+            setError(form, 'contactDate', isTerm ? 'צריך להיות לפני סיום התקופה' : 'צריך להיות לפני סיום החבילה');
+            ok = false;
+          }
+          nextPlan = { ...(isTerm && { startDate }), endDate, contactDate, nextPrice: next.value };
         }
       }
       if (!ok) return false;
+      if (renew) {
+        const done = save((d) => {
+          d.services = d.services.map((s) => (s.id === service.id ? renewed(s, { price: price.value, plan: nextPlan }) : s));
+        });
+        if (done) toast('התקופה חודשה');
+        return done;
+      }
       const id = service?.id ?? newId();
+      // Bills from before a price change are not measured against the new price.
+      let priceSince = service?.priceSince ?? null;
+      if (expected != null && price.value !== expected) priceSince = today;
+      else if (service?.plan?.nextPrice != null && today > service.plan.endDate) priceSince = addDays(service.plan.endDate, 1);
       const values = {
-        id, name, category: f.category.value, provider: f.provider.value, phone: f.phone.value,
-        expected: price.value, cycle: Number(f.cycle.value), plan: nextPlan,
+        id, name, kind, category: f.category.value, provider: f.provider.value, phone: f.phone.value,
+        expected: price.value, priceSince, cycle: Number(f.cycle.value), plan: nextPlan,
       };
       const saved = save((d) => {
         const existing = d.services.find((s) => s.id === id);
@@ -620,40 +765,38 @@ function serviceForm({ service = null, category = null, withPlan = false } = {})
 }
 
 function billForm({ serviceId = null, bill = null } = {}) {
-  const { services } = store.getData();
-  const chosen = store.getService(serviceId) ?? services[0];
+  const services = store.getData().services.filter((s) => bill || s.kind !== 'term');
+  const chosen = services.find((s) => s.id === serviceId) ?? services[0];
 
   const preview = (form) => {
     const f = form.elements;
-    const dial = form.querySelector('.gauge');
+    const box = form.querySelector('.tank');
     const note = form.querySelector('.live');
     const amount = parseAmount(f.amount.value);
     const service = store.getService(f.service.value);
-    if (amount == null) {
-      const expected = expectedAt(service, f.date.value || today);
-      setGauge(dial, null);
-      note.innerHTML = expected == null ? 'לא הוגדר מחיר צפוי' : `צפוי ${money(expected)}`;
-      return;
-    }
-    const c = compareBill(service, { id: bill?.id, amount, date: f.date.value || today });
-    setGauge(dial, c.expected ?? c.previous);
-    note.innerHTML = c.expected ? versusExpected(c.expected) : c.previous ? versusPrevious(c.previous) : 'חשבונית ראשונה';
+    const typed = f.amount.value.trim().length;
+    form.querySelector('.amount-box').className = `amount-box ${typed > 7 ? 'longer' : typed > 5 ? 'long' : ''}`;
+    dyeTank(box, service.category);
+    const { main } = compareBill(service, { ...bill, amount: amount ?? 0, date: f.date.value || today });
+    setTank(box, amount == null ? null : offset(main));
+    if (!main) note.innerHTML = bill?.endDate ? '' : 'חשבונית ראשונה';
+    else note.innerHTML = amount == null ? `${AGAINST[main.against][2]}: ${money(main.base)}` : versus(main);
   };
 
   openSheet({
-    title: bill ? 'עריכת חשבונית' : 'חשבונית חדשה',
-    save: 'שמירת החשבונית',
+    title: bill?.endDate ? 'תקופה קודמת' : bill ? 'עריכת חשבונית' : 'חשבונית חדשה',
+    save: bill?.endDate ? 'שמירת התקופה' : 'שמירת החשבונית',
     body: `
-      ${gauge(null, `<label class="field amount-field"><span class="sr-only">סכום בשקלים</span>
+      ${tank(chosen.category, null, `<label class="field amount-field"><span class="sr-only">סכום בשקלים</span>
         <span class="amount-box" dir="ltr"><span aria-hidden="true">₪</span>
         <input name="amount" inputmode="decimal" placeholder="0" value="${bill?.amount ?? ''}" enterkeyhint="done" /></span>
       </label>
-      <p class="gauge-delta live" aria-live="polite"></p>`, 'entry')}
+      <p class="tank-note live" aria-live="polite"></p>`, 'entry')}
       <div class="fields">
         ${field('שירות', `<select name="service" ${bill ? 'disabled' : ''}>${options(services.map((s) => [s.id, s.name]), chosen.id)}</select>`)}
-        ${field('תאריך', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
+        ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
       </div>
-      ${bill ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת החשבונית</button></div>' : ''}`,
+      ${bill ? `<div class="fields"><button type="button" class="row link destructive" data-delete>${bill.endDate ? 'מחיקת התקופה' : 'מחיקת החשבונית'}</button></div>` : ''}`,
     onReady(form) {
       preview(form);
       if (!bill) form.elements.amount.focus({ preventScroll: true });
@@ -668,15 +811,17 @@ function billForm({ serviceId = null, bill = null } = {}) {
       });
       if (!removed) return;
       close();
-      toast('החשבונית נמחקה', () => save((d) => { d.services.find((s) => s.id === owner)?.bills.push(bill); }));
+      toast(bill.endDate ? 'התקופה נמחקה' : 'החשבונית נמחקה', () => save((d) => { d.services.find((s) => s.id === owner)?.bills.push(bill); }));
     },
     onSave(form) {
       const f = form.elements;
       const amount = readAmount(form, 'amount', { required: true });
       const date = f.date.value;
       if (!isISODate(date)) setError(form, 'date', 'חסר תאריך');
-      if (!amount.ok || !isISODate(date)) return false;
-      const entry = { id: bill?.id ?? newId(), amount: amount.value, date };
+      const late = Boolean(bill?.endDate) && date > bill.endDate;
+      if (late) setError(form, 'date', `צריך להיות לפני ${fullDate.format(asDate(bill.endDate))}`);
+      if (!amount.ok || !isISODate(date) || late) return false;
+      const entry = { ...bill, id: bill?.id ?? newId(), amount: amount.value, date };
       const target = f.service.value;
       const saved = save((d) => {
         const s = d.services.find((x) => x.id === target);
@@ -687,7 +832,7 @@ function billForm({ serviceId = null, bill = null } = {}) {
         state.billId = entry.id;
         render();
       }
-      toast('החשבונית נשמרה');
+      toast(bill?.endDate ? 'התקופה נשמרה' : 'החשבונית נשמרה');
       return true;
     },
   });
@@ -714,7 +859,8 @@ async function deliver(file) {
 
 async function addToCalendar(service) {
   const { contactDate, endDate, nextPrice } = service.plan;
-  const title = `לעדכן חבילה: ${service.name}${service.provider ? `, ${service.provider}` : ''}`;
+  const isTerm = service.kind === 'term';
+  const title = `${isTerm ? 'לחדש' : 'לעדכן חבילה'}: ${service.name}${service.provider ? `, ${service.provider}` : ''}`;
   const where = await choose({
     title: 'לאיזה יומן להוסיף?',
     message: `${fmtDate(contactDate)} בשעה 10:00, עם התראה.`,
@@ -726,8 +872,8 @@ async function addToCalendar(service) {
     window.open(`https://calendar.google.com/calendar/render?${query}`, '_blank', 'noopener');
   } else if (where === 'file') {
     const description = [
-      `החבילה נגמרת ב-${dayMonthYear.format(asDate(endDate))}.`,
-      service.expected != null && `מחיר היום: ${plainMoney(service.expected)}.`,
+      `${periodWord(service)} נגמרת ב-${dayMonthYear.format(asDate(endDate))}.`,
+      service.expected != null && `${isTerm ? 'מחיר התקופה' : 'מחיר היום'}: ${plainMoney(service.expected)}.`,
       nextPrice != null && `מחיר אחרי הסיום: ${plainMoney(nextPrice)}.`,
       service.phone && `טלפון: ${service.phone}`,
     ].filter(Boolean).join('\n');
@@ -779,7 +925,12 @@ const actions = {
   tab: (d) => openTab(d.tab),
   open: (d) => openService(d.id),
   back: goBack,
-  add: () => (store.getData().services.length ? billForm({ serviceId: state.serviceId }) : serviceForm()),
+  add: () => ({
+    bill: () => billForm({ serviceId: state.serviceId }),
+    renew: () => actions.renew({ id: state.serviceId }),
+    service: () => serviceForm(),
+  })[addTarget()](),
+  renew: (d) => serviceForm({ service: store.getService(d.id), renew: true }),
   'new-service': (d) => serviceForm({ category: d.category }),
   'edit-service': (d) => serviceForm({ service: store.getService(d.id) }),
   'add-plan': (d) => serviceForm({ service: store.getService(d.id), withPlan: true }),
@@ -791,15 +942,17 @@ const actions = {
   'select-bill': (d) => {
     state.billId = d.bill;
     paint(detailScreen, detailView(store.getService(state.serviceId)));
+    settle(detailScreen, state.serviceId);
     detailScreen.querySelector(`.column[data-bill="${d.bill}"]`)?.focus({ preventScroll: true });
   },
   'accept-price': (d) => {
     const saved = save((data) => {
       const s = data.services.find((x) => x.id === d.id);
       s.expected = s.plan.nextPrice;
+      s.priceSince = addDays(s.plan.endDate, 1);
       s.plan = null;
     });
-    if (saved) toast('המחיר הצפוי עודכן');
+    if (saved) toast('המחיר עודכן');
   },
   'flip-theme': () => billsTheme.set(billsTheme.resolved() === 'dark' ? 'light' : 'dark', render),
   'set-theme': (d) => billsTheme.set(d.themeChoice, render),
@@ -821,13 +974,14 @@ document.addEventListener('visibilitychange', () => {
     render();
   }
 });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render());
 
 // ---------- start ----------
 
+installGlass();
 store.load();
-store.subscribe(render);
-render();
+store.subscribe(() => render());
+render({ entering: true });
 applyRoute(false);
 if (store.loadFailed) toast('הנתונים השמורים לא נקראו. אפשר לשחזר מגיבוי בהגדרות.');
 navigator.storage?.persist?.();

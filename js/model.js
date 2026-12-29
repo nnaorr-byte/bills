@@ -1,18 +1,25 @@
 // Pure domain logic: no DOM, no storage. Dates are local 'YYYY-MM-DD' strings.
 
 export const CATEGORIES = {
-  electricity: { label: 'חשמל', cycle: 2 },
-  water: { label: 'מים', cycle: 2 },
-  gas: { label: 'גז', cycle: 2 },
-  internet: { label: 'אינטרנט', cycle: 1 },
-  mobile: { label: 'סלולר', cycle: 1 },
-  tv: { label: 'טלוויזיה', cycle: 1 },
-  arnona: { label: 'ארנונה', cycle: 2 },
-  building: { label: 'ועד בית', cycle: 1 },
-  insurance: { label: 'ביטוח', cycle: 1 },
-  subscription: { label: 'מנוי', cycle: 1 },
-  other: { label: 'אחר', cycle: 1 },
+  electricity: { label: 'חשמל', cycle: 2, kind: 'usage' },
+  water: { label: 'מים', cycle: 2, kind: 'usage' },
+  gas: { label: 'גז', cycle: 2, kind: 'usage' },
+  internet: { label: 'אינטרנט', cycle: 1, kind: 'fixed' },
+  mobile: { label: 'סלולר', cycle: 1, kind: 'fixed' },
+  tv: { label: 'טלוויזיה', cycle: 1, kind: 'fixed' },
+  arnona: { label: 'ארנונה', cycle: 2, kind: 'fixed' },
+  building: { label: 'ועד בית', cycle: 1, kind: 'fixed' },
+  insurance: { label: 'ביטוח', cycle: 1, kind: 'term' },
+  subscription: { label: 'מנוי', cycle: 1, kind: 'fixed' },
+  other: { label: 'אחר', cycle: 1, kind: 'fixed' },
 };
+
+/**
+ * How a service is charged.
+ * usage: the amount is known only when a bill arrives. fixed: one agreed price per charge.
+ * term: one price for a whole period; a past period is kept as a bill that also has an endDate.
+ */
+export const KINDS = { usage: 'לפי שימוש', fixed: 'מחיר קבוע', term: 'לתקופה' };
 
 export const CYCLES = { 1: 'כל חודש', 2: 'כל חודשיים', 3: 'כל רבעון', 6: 'כל חצי שנה', 12: 'כל שנה' };
 
@@ -39,6 +46,15 @@ export const daysBetween = (from, to) => Math.round((utc(to) - utc(from)) / 86_4
 
 export const addDays = (iso, days) => new Date(utc(iso) + days * 86_400_000).toISOString().slice(0, 10);
 
+/** Last day of a year that starts on this date. */
+export function yearEnd(iso) {
+  const d = new Date(utc(iso));
+  d.setUTCFullYear(d.getUTCFullYear() + 1);
+  return addDays(d.toISOString().slice(0, 10), -1);
+}
+
+export const monthsIn = (from, to) => Math.max(1, Math.round((daysBetween(from, to) + 1) / 30.4375));
+
 // ---------- amounts ----------
 
 /** Parses user input such as "1,284.50" or "₪99". Returns null when it is not a valid amount. */
@@ -62,8 +78,11 @@ export function compare(amount, base) {
 
 // ---------- services ----------
 
-export const sortedBills = (service) =>
-  [...service.bills].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+const newestFirst = (bills) => [...bills].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+/** Regular bills and past periods never mix: a price for a year is not comparable to a monthly bill. */
+export const sortedBills = (service) => newestFirst(service.bills.filter((b) => !b.endDate));
+export const pastPeriods = (service) => newestFirst(service.bills.filter((b) => b.endDate));
 
 export const latestBill = (service) => sortedBills(service)[0] ?? null;
 
@@ -74,42 +93,83 @@ export function expectedAt(service, date) {
   return service.expected;
 }
 
-/** Compares one bill with the expected price, the bill before it, and the same season last year. */
+/**
+ * Compares one bill with the expected price, the bill before it, and the same season last year.
+ * `main` is the comparison that matters for this kind of service, and `main.against` names it.
+ */
 export function compareBill(service, bill) {
-  const others = sortedBills(service).filter((b) => b.id !== bill.id);
+  const others = (bill.endDate ? pastPeriods : sortedBills)(service).filter((b) => b.id !== bill.id);
   const previous = others.find((b) => b.date < bill.date) ?? null;
   const yearAgo = others
     .map((b) => ({ b, gap: Math.abs(daysBetween(b.date, bill.date) - 365) }))
     .filter(({ gap }) => gap <= 25)
     .sort((x, y) => x.gap - y.gap)[0]?.b ?? null;
-  return {
-    expected: compare(bill.amount, expectedAt(service, bill.date)),
+  // The price of a term is not a price per bill, and a changed price says nothing about older bills.
+  const priced = service.kind !== 'term' && !bill.endDate && !(service.priceSince && bill.date < service.priceSince);
+  const c = {
+    expected: priced ? compare(bill.amount, expectedAt(service, bill.date)) : null,
     previous: previous && { bill: previous, ...compare(bill.amount, previous.amount) },
     yearAgo: yearAgo && yearAgo !== previous
       ? { bill: yearAgo, ...compare(bill.amount, yearAgo.amount) }
       : null,
   };
+  const order = {
+    usage: [['yearAgo', c.yearAgo], ['previous', c.previous], ['estimate', c.expected]],
+    fixed: [['expected', c.expected], ['previous', c.previous]],
+    term: [[bill.endDate ? 'period' : 'previous', c.previous]],
+  }[bill.endDate ? 'term' : service.kind];
+  const [against, main] = order.find(([, value]) => value) ?? [];
+  return { ...c, main: main ? { ...main, against } : null };
 }
 
-/** Monthly picture: the latest bill of each service, or its expected price when there is no bill. */
+/** What a service costs now: the amount, the months it covers, the bill it came from, and its comparison. */
+export function standing(service, today) {
+  const { kind, plan } = service;
+  if (kind === 'term') {
+    const past = pastPeriods(service).find((b) => b.date < plan.startDate);
+    const c = compare(service.expected, past?.amount);
+    return {
+      amount: service.expected, months: monthsIn(plan.startDate, plan.endDate), bill: null,
+      main: c && { ...c, bill: past, against: 'period' },
+    };
+  }
+  const bill = latestBill(service);
+  const price = expectedAt(service, today);
+  if (kind === 'fixed' && price != null) {
+    // An agreed price holds until a newer bill says otherwise.
+    const since = plan?.nextPrice != null && today > plan.endDate ? addDays(plan.endDate, 1) : service.priceSince;
+    if (!bill || (since && bill.date < since)) {
+      return { amount: price, months: service.cycle, bill: null, main: { ...compare(price, price), against: 'expected' } };
+    }
+  }
+  if (!bill) return { amount: price, months: service.cycle, bill: null, main: null };
+  return { amount: bill.amount, months: service.cycle, bill, main: compareBill(service, bill).main };
+}
+
+/** Monthly picture of all services, next to what they usually cost. */
 export function summarize(services, today) {
   let total = 0;
-  let expected = 0;
-  let billed = 0;
+  let usual = 0;
   let counted = 0;
+  let compared = 0;
   for (const s of services) {
-    const bill = latestBill(s);
-    const due = expectedAt(s, bill ? bill.date : today);
-    const actual = bill ? bill.amount : due;
-    if (actual == null) continue;
+    const { amount, months, bill, main } = standing(s, today);
+    if (amount == null) continue;
     counted += 1;
-    if (bill && due != null) billed += 1;
-    total += actual / s.cycle;
-    expected += (due ?? actual) / s.cycle;
+    if (main && (bill || s.kind === 'term')) compared += 1;
+    total += amount / months;
+    usual += (main ? main.base : amount) / months;
   }
   total = round2(total);
-  expected = round2(expected);
-  return { total, expected, counted, comparison: billed ? compare(total, expected) : null };
+  usual = round2(usual);
+  return { total, usual, counted, comparison: compared ? compare(total, usual) : null };
+}
+
+/** Closes the current period of a term into the history and opens the next one. */
+export function renewed(service, { price, plan }) {
+  const { startDate, endDate } = service.plan;
+  const past = service.expected == null ? [] : [{ id: newId(), amount: service.expected, date: startDate, endDate }];
+  return { ...service, expected: price, plan, bills: [...service.bills, ...past] };
 }
 
 /** What the end of a package adds (or saves) over a year. */
@@ -148,11 +208,16 @@ export function normalizeData(raw) {
   const services = raw.services.map((s) => {
     if (!s || typeof s !== 'object' || !text(s.name, 60)) throw new Error('invalid service');
     const category = Object.hasOwn(CATEGORIES, s.category) ? s.category : 'other';
+    // Data from before there were kinds: insurance stays a fixed price until its dates are filled in.
+    let kind = Object.hasOwn(KINDS, s.kind) ? s.kind : CATEGORIES[category].kind;
+    const { startDate, endDate } = s.plan ?? {};
+    if (kind === 'term' && !(isISODate(startDate) && isISODate(endDate) && startDate <= endDate)) kind = 'fixed';
     let plan = null;
-    if (s.plan && isISODate(s.plan.endDate)) {
+    if (isISODate(endDate)) {
       plan = {
-        endDate: s.plan.endDate,
-        nextPrice: amountOrNull(s.plan.nextPrice),
+        ...(kind === 'term' && { startDate }),
+        endDate,
+        nextPrice: kind === 'term' ? null : amountOrNull(s.plan.nextPrice),
         contactDate: isISODate(s.plan.contactDate)
           ? s.plan.contactDate
           : addDays(s.plan.endDate, -DEFAULT_LEAD_DAYS),
@@ -162,14 +227,19 @@ export function normalizeData(raw) {
       id: uniqueId(s.id),
       name: text(s.name, 60),
       category,
+      kind,
       provider: text(s.provider, 60),
       phone: text(s.phone, 24).replace(/[^\d+*#\-\s()]/g, ''),
       expected: amountOrNull(s.expected),
+      priceSince: isISODate(s.priceSince) ? s.priceSince : null,
       cycle: Object.hasOwn(CYCLES, s.cycle) ? Number(s.cycle) : 1,
       plan,
       bills: (Array.isArray(s.bills) ? s.bills : [])
         .filter((b) => b && amountOrNull(b.amount) != null && isISODate(b.date))
-        .map((b) => ({ id: uniqueId(b.id), amount: amountOrNull(b.amount), date: b.date })),
+        .map((b) => ({
+          id: uniqueId(b.id), amount: amountOrNull(b.amount), date: b.date,
+          ...(isISODate(b.endDate) && b.endDate >= b.date && { endDate: b.endDate }),
+        })),
     };
   });
   return { version: 1, services };

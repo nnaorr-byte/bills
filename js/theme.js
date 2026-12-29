@@ -1,7 +1,7 @@
 // Runs before the first paint, so the page never flashes in the wrong theme.
 (() => {
   const KEY = 'fixed-bills.theme';
-  const BACKGROUND = { light: '#eef2f3', dark: '#000000' };
+  const BACKGROUND = { light: '#ffffff', dark: '#05060b' };
   const system = matchMedia('(prefers-color-scheme: dark)');
   const root = document.documentElement;
 
