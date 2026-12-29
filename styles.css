@@ -418,12 +418,14 @@ h1 {
 /* ---------- chart ---------- */
 
 .chart { margin-top: 1rem; }
-.plot { position: relative; display: flex; --plot: 8rem; }
+/* Time runs left to right, like the month numbers under it. */
+.plot { position: relative; display: flex; justify-content: center; direction: ltr; --plot: 8rem; }
 .column { flex: 1; min-width: 0; max-width: 4.5rem; }
 .column-area { display: flex; align-items: flex-end; justify-content: center; height: var(--plot); }
 /* Every bill is a glass tube, filled on the same scale. */
 .tube {
   position: relative;
+  direction: rtl; /* keeps the light on the same side as every other vessel */
   overflow: hidden;
   width: min(1.75rem, 72%);
   height: 100%;
