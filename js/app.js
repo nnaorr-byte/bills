@@ -1,5 +1,5 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, KINDS, addDays, addMonths, compare, compareBill, expectedAt, isISODate,
+  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, compare, compareBill, expectedAt, groupOf, isISODate,
   monthSpan, monthsIn, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, yearEnd, yearlyImpact,
 } from './model.js';
@@ -16,7 +16,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.3.0'; // the same as in sw.js
+const VERSION = '2.4.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const CHART_BARS = 8;
@@ -177,7 +177,7 @@ function installNotice() {
 function servicesScreen() {
   const { services } = store.getData();
   if (!services.length) {
-    const starters = ['electricity', 'water', 'gas', 'internet', 'mobile', 'tv', 'arnona', 'building', 'insurance', 'subscription', 'other'];
+    const starters = ['electricity', 'water', 'gas', 'internet', 'mobile', 'tv', 'arnona', 'building', 'car', 'health', 'subscription', 'other'];
     return screen('שירותים', `
       ${installNotice()}
       <p class="lead">בוחרים שירות, מזינים כמה הוא אמור לעלות, ומשווים כל חשבונית שמגיעה.</p>
@@ -655,8 +655,11 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
     title: renew ? `חידוש ${service.name}` : service ? 'עריכת שירות' : 'שירות חדש',
     save: renew ? 'שמירת החידוש' : 'שמירת השירות',
     body: `
-      <fieldset class="kinds" ${renew ? 'hidden' : ''}><legend class="sr-only">סוג השירות</legend>${Object.entries(CATEGORIES).map(([key, { label }]) => `
-        <label><input type="radio" name="category" value="${key}" ${key === cat ? 'checked' : ''} />${vessel(key)}<span>${label}</span></label>`).join('')}</fieldset>
+      <fieldset class="segments charge groups" ${renew ? 'hidden' : ''}><legend class="sr-only">תחום</legend>${Object.entries(GROUPS).map(([key, { label }]) => `
+        <label><input type="radio" name="group" value="${key}" ${key === groupOf(cat) ? 'checked' : ''} /><span>${label}</span></label>`).join('')}</fieldset>
+      <div role="radiogroup" aria-label="סוג השירות" ${renew ? 'hidden' : ''}>${Object.entries(GROUPS).map(([group, { categories }]) => `
+        <div class="kinds" data-group="${group}" ${group === groupOf(cat) ? '' : 'hidden'}>${categories.map((key) => `
+          <label><input type="radio" name="category" value="${key}" ${key === cat ? 'checked' : ''} />${vessel(key)}<span>${CATEGORIES[key].short ?? CATEGORIES[key].label}</span></label>`).join('')}</div>`).join('')}</div>
       <div class="fields" ${renew ? 'hidden' : ''}>
         ${field('שם', `<input name="name" maxlength="60" value="${esc(service?.name ?? CATEGORIES[cat].label)}" />`)}
         ${field('ספק', `<input name="provider" maxlength="60" placeholder="לא חובה" value="${esc(service?.provider ?? '')}" />`)}
@@ -683,12 +686,17 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
     onReady(form) {
       arrange(form);
       if (renew) return;
-      const row = form.querySelector('.kinds');
-      const picked = row.querySelector(':checked').parentElement;
+      const picked = form.querySelector('.kinds :checked').parentElement;
+      const row = picked.parentElement;
       row.scrollLeft += picked.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - picked.offsetWidth) / 2;
     },
     onInput(form, target) {
       const f = form.elements;
+      if (target.name === 'group') {
+        form.querySelectorAll('[data-group]').forEach((el) => { el.hidden = el.dataset.group !== target.value; });
+        // A new service takes the first of the group, so that what is chosen is always in sight. An existing one is only browsed.
+        if (!service) form.querySelector('.kinds:not([hidden]) input').click();
+      }
       if (target.name === 'kind') kindTouched = true;
       if (target.name === 'cycle') cycleTouched = true;
       if (target.name === 'endDate') endTouched = Boolean(target.value);

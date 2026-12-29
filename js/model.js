@@ -1,5 +1,6 @@
 // Pure domain logic: no DOM, no storage. Dates are local 'YYYY-MM-DD' strings.
 
+/** short: the label inside its own group, where "insurance" is already said. */
 export const CATEGORIES = {
   electricity: { label: 'חשמל', cycle: 2, kind: 'usage' },
   water: { label: 'מים', cycle: 2, kind: 'usage' },
@@ -9,10 +10,45 @@ export const CATEGORIES = {
   tv: { label: 'טלוויזיה', cycle: 1, kind: 'fixed' },
   arnona: { label: 'ארנונה', cycle: 2, kind: 'fixed' },
   building: { label: 'ועד בית', cycle: 1, kind: 'fixed' },
-  insurance: { label: 'ביטוח', cycle: 1, kind: 'term' },
+  rent: { label: 'שכר דירה', cycle: 1, kind: 'fixed' },
+  loan: { label: 'משכנתא והלוואה', cycle: 1, kind: 'fixed' },
+  alarm: { label: 'מוקד ואבטחה', cycle: 1, kind: 'fixed' },
+  bundle: { label: 'אינטרנט וטלוויזיה', cycle: 1, kind: 'fixed' },
+  streaming: { label: 'סטרימינג', cycle: 1, kind: 'fixed' },
+  cloud: { label: 'אחסון בענן', cycle: 1, kind: 'fixed' },
   subscription: { label: 'מנוי', cycle: 1, kind: 'fixed' },
+  car: { label: 'ביטוח רכב', short: 'רכב', cycle: 1, kind: 'term' },
+  home: { label: 'ביטוח דירה', short: 'דירה', cycle: 1, kind: 'term' },
+  health: { label: 'ביטוח בריאות', short: 'בריאות', cycle: 1, kind: 'fixed' },
+  illness: { label: 'ביטוח מחלות קשות', short: 'מחלות קשות', cycle: 1, kind: 'fixed' },
+  life: { label: 'ביטוח חיים', short: 'חיים', cycle: 1, kind: 'fixed' },
+  travel: { label: 'ביטוח נסיעות', short: 'נסיעות', cycle: 1, kind: 'term' },
+  insurance: { label: 'ביטוח', short: 'אחר', cycle: 1, kind: 'term' },
+  education: { label: 'חינוך וחוגים', cycle: 1, kind: 'fixed' },
+  gym: { label: 'חדר כושר', cycle: 1, kind: 'fixed' },
+  vehicle: { label: 'רכב', cycle: 1, kind: 'fixed' },
   other: { label: 'אחר', cycle: 1, kind: 'fixed' },
 };
+
+/** How the categories are laid out when one is chosen. */
+export const GROUPS = {
+  house: { label: 'בית', categories: ['electricity', 'water', 'gas', 'arnona', 'building', 'rent', 'loan', 'alarm'] },
+  media: { label: 'תקשורת', categories: ['internet', 'bundle', 'tv', 'mobile', 'streaming', 'cloud', 'subscription'] },
+  insurance: { label: 'ביטוח', categories: ['car', 'home', 'health', 'illness', 'life', 'travel', 'insurance'] },
+  more: { label: 'עוד', categories: ['education', 'gym', 'vehicle', 'other'] },
+};
+export const groupOf = (category) => Object.keys(GROUPS).find((g) => GROUPS[g].categories.includes(category));
+
+/** Data from version 1 knew only "insurance" and "internet"; the name says which kind it is. The first match wins. */
+const FINER = {
+  insurance: [
+    ['illness', /מחלות? קש/], ['car', /רכב|מקיף|חובה/], ['life', /חיים|ריסק/], ['home', /דירה|מבנה|תכולה/],
+    ['travel', /נסיעות|חו["״']?ל/], ['health', /בריאות|שיניים|סיעוד/],
+  ],
+  internet: [['bundle', /טלו?ויזיה/]],
+  tv: [['bundle', /אינטרנט/]],
+};
+const finer = (category, name) => FINER[category]?.find(([, words]) => words.test(name))?.[0] ?? category;
 
 /**
  * How a service is charged.
@@ -254,9 +290,11 @@ export function normalizeData(raw) {
   };
   const services = raw.services.map((s) => {
     if (!s || typeof s !== 'object' || !text(s.name, 60)) throw new Error('invalid service');
-    const category = Object.hasOwn(CATEGORIES, s.category) ? s.category : 'other';
+    let category = Object.hasOwn(CATEGORIES, s.category) ? s.category : 'other';
     // Data from before there were kinds: insurance stays a fixed price until its dates are filled in.
     let kind = Object.hasOwn(KINDS, s.kind) ? s.kind : CATEGORIES[category].kind;
+    // Once only, so that a symbol chosen by hand later is never changed back.
+    if (!(raw.version >= 2)) category = finer(category, text(s.name, 60));
     const { startDate, endDate } = s.plan ?? {};
     if (kind === 'term' && !(isISODate(startDate) && isISODate(endDate) && startDate <= endDate)) kind = 'fixed';
     let plan = null;
@@ -291,7 +329,7 @@ export function normalizeData(raw) {
         })),
     };
   });
-  return { version: 1, services };
+  return { version: 2, services };
 }
 
 // randomUUID needs a secure context; the fallback covers testing over plain HTTP on a LAN.
