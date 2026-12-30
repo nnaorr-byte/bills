@@ -1,5 +1,6 @@
 // The signature: every service is a glass vessel. The etched line is the expected price,
 // the liquid is the bill, and whatever rises above the line turns red.
+// The glass is thick: a clear wall runs along the whole outline, and the liquid shows inside it.
 // No SVG filters: Safari redraws them on every frame, so all softness here is layered strokes.
 // The water never stops. Each wave is a layer of its own that only slides sideways, so nothing is redrawn.
 import { createMotion, prefersReducedMotion } from './motion.js';
@@ -71,7 +72,7 @@ const ETCHED = {
   internet: '<ellipse cx="50" cy="50" rx="19" ry="44"/><path d="M8 34h84M8 66h84"/>',
   mobile: '<path d="M43 12h14"/>',
   tv: '<path d="M42 35v26l22-13z"/>',
-  arnona: '<path d="M33 42v29M50 42v29M67 42v29M15 41h70M15 72h70"/>',
+  arnona: '<path d="M33 48v23M50 48v23M67 48v23M15 72h70"/>',
   building: '<path d="M27 22h22M27 37h22M27 54h22M27 70h22M66 36v57"/>',
   insurance: '<path d="m34 50 12 12 21-23"/>',
   bundle: '<path d="M30 53a29 29 0 0 1 40 0M39 64a16 16 0 0 1 22 0M50 76h.01"/>',
@@ -88,8 +89,11 @@ const ETCHED = {
   other: '<path d="M32 22h36M32 36h36M32 56h20"/>',
 };
 
+let count = 0; // for ids that must differ
 const LINE = 44; // the expected price, on the vessel's own scale
 const REACH = 28;
+const WALL = 7; // thickness of the glass
+const THIN = { electricity: 5.4, rent: 5.4, life: 5, loan: 6, vehicle: 3.4 }; // narrow shapes would have no room for water
 const STAGE = 106; // the drawing is 100 x 100 with 3 around it
 const share = (y) => `${(((y + 3) / STAGE) * 100).toFixed(2)}%`;
 
@@ -110,13 +114,14 @@ export function installGlass() {
   const stops = (list) => list.map(([at, color, opacity = 1]) => `<stop offset="${at}" stop-color="${color}" stop-opacity="${opacity}"/>`).join('');
   document.body.insertAdjacentHTML('beforeend', `<svg class="glass-defs" width="0" height="0" aria-hidden="true"><defs>
     <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">${stops([[0, '#fff'], [0.45, '#fff', 0.14], [1, '#fff', 0.72]])}</linearGradient>
-    <radialGradient id="shine">${stops([[0, '#fff', 0.42], [1, '#fff', 0]])}</radialGradient>
+    <radialGradient id="shine">${stops([[0, '#fff', 0.55], [1, '#fff', 0]])}</radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">${stops([[0, '#fff', 0.36], [0.42, '#fff', 0.03], [1, '#fff', 0]])}</linearGradient>
     ${Object.entries(SHAPES).map(([key, d]) => {
       const { hi, lo } = LIQUIDS[key];
       return `<clipPath id="cut-${key}"><path d="${d}"/></clipPath>
         <clipPath id="mould-${key}" clipPathUnits="objectBoundingBox"><path d="${d}" transform="scale(${1 / STAGE}) translate(3 3)"/></clipPath>
         <linearGradient id="fill-${key}" x1="0" y1="0" x2="0" y2="1">${stops([[0, hi], [0.72, lo], [1, lo]])}</linearGradient>
-        <linearGradient id="pane-${key}" x1="0" y1="0" x2="1" y2="1">${stops([[0, '#fff', 0], [0.55, hi, 0.2], [1, lo, 0.34]])}</linearGradient>`;
+        <linearGradient id="wall-${key}" x1="0" y1="0" x2="0" y2="1">${stops([[0, hi, 0.24], [1, lo, 0.36]])}</linearGradient>`;
     }).join('')}
   </defs></svg>`);
 }
@@ -126,21 +131,29 @@ export function vessel(key, { percent = null, empty = false, line = false } = {}
   const { hi, lo, pace } = LIQUIDS[key];
   const d = SHAPES[key];
   const move = percent ? Math.sign(percent) * Math.max(7, Math.min(REACH, Math.abs(percent) * 1.3)) : 0;
-  const y = empty ? 88 : LINE - move;
+  const y = empty ? 82 : LINE - move;
+  const wall = (THIN[key] ?? WALL) * 2;
+  const id = `glyph-${count += 1}`;
+  const outline = (name, width) => `<path class="${name}" d="${d}" stroke-width="${width}"/>`;
   const water = (kind, depth, fill) => layer(kind, { length: STAGE, height: 5, depth, fill, stage: STAGE });
   const level = (layers) => `<span class="level" style="--y:${share(y)}">${layers}</span>`;
   return `<span class="vessel" style="--hi:${hi};--lo:${lo};${clock(pace)}" aria-hidden="true">
-    <svg viewBox="-3 -3 106 106"><path class="back" d="${d}"/><path d="${d}" fill="url(#pane-${key})"/></svg>
+    <svg viewBox="-3 -3 106 106"><path class="back" d="${d}"/></svg>
     <span class="liquid" style="clip-path:url(#mould-${key})">
       ${level(water('far', 96, `fill="${hi}" opacity=".5"`) + water('near', 96, `fill="url(#fill-${key})"`))}
       ${move > 0 ? `<span class="excess" style="clip-path:inset(0 0 ${(100 - parseFloat(share(LINE))).toFixed(2)}%)">${level(water('near', REACH + 12, 'class="spill"'))}</span>` : ''}
     </span>
     <svg class="front" viewBox="-3 -3 106 106"><g clip-path="url(#cut-${key})">
-      <ellipse cx="68" cy="86" rx="42" ry="26" fill="url(#shine)"/>
       ${line ? `<path class="mark" d="M0 ${LINE}h100"/>` : ''}
-      <g class="etched">${ETCHED[key] ?? ''}</g>
-      <path class="depth" d="${d}" stroke-width="13"/><path class="depth" d="${d}" stroke-width="8"/>
-      <path d="${d}" fill="none" stroke="url(#rim)" stroke-width="5.500"/>
+      ${ETCHED[key] ? `<clipPath id="${id}"><path d="M-10 -10H110V${y}H-10z"/></clipPath>
+      <g class="etched" transform="translate(9 9) scale(.82)">${ETCHED[key]}</g>
+      <g clip-path="url(#${id})"><g class="etched dry" transform="translate(9 9) scale(.82)">${ETCHED[key]}</g></g>` : ''}
+      ${outline('seam', wall + 4.2)}${outline('lip', wall + 2.8)}${outline('wall', wall)}
+      <path d="${d}" fill="none" stroke="url(#wall-${key})" stroke-width="${wall}"/>
+      ${outline('seam', 4.6)}${outline('lip', 3)}
+      <path d="${d}" fill="url(#gloss)"/>
+      <ellipse class="glint" cx="30" cy="16" rx="17" ry="7" transform="rotate(-24 30 16)"/>
+      <ellipse cx="72" cy="90" rx="24" ry="9" fill="url(#shine)"/>
     </g>
     <path class="edge" d="${d}"/></svg>
   </span>`;
@@ -165,7 +178,6 @@ const spillTo = (line) => `inset(0 0 ${(100 - percentOf(line)).toFixed(3)}%)`;
 const lineAt = (line) => (line == null ? -10 : line);
 
 const dyes = ({ hi, lo, tank: [top, bottom], ink }) => ({ '--hi': hi, '--lo': lo, '--top': top, '--bottom': bottom, '--on': ink });
-let count = 0;
 
 export function tank(key, percent, body, extra = '') {
   const { surface, line } = tankLevels(percent);

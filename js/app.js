@@ -9,6 +9,7 @@ import { icons } from './icons.js';
 import { LIQUIDS, dyeTank, installGlass, pour, setTank, tank, tankSurface, vessel } from './glass.js';
 import { createMotion } from './motion.js';
 import { enableArranging } from './arrange.js';
+import { createTabs } from './tabs.js';
 import { choose, clearError, openSheet, setError } from './sheet.js';
 
 const stage = document.getElementById('stage');
@@ -17,7 +18,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.6.0'; // the same as in sw.js
+const VERSION = '2.7.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -467,10 +468,20 @@ function updateBar(element) {
 }
 for (const el of [rootScreen, detailScreen]) el.addEventListener('scroll', () => updateBar(el), { passive: true });
 
+const tabFaces = TABS.map(([key, label]) => `<span class="tab-face" data-face="${key}">${icons[key]}<span>${label}</span></span>`).join('');
 dock.innerHTML = `
-  <nav class="tabs" aria-label="ניווט ראשי"><span class="tab-pill" aria-hidden="true"></span>${TABS.map(([key, label]) => `
-    <button type="button" data-action="tab" data-tab="${key}">${icons[key]}<span>${label}</span></button>`).join('')}</nav>
+  <nav class="tabs" aria-label="ניווט ראשי">
+    <div class="tab-row" aria-hidden="true">${tabFaces}</div>
+    <div class="tab-hits">${TABS.map(([key]) => `<button type="button" data-action="tab" data-tab="${key}"></button>`).join('')}</div>
+  </nav>
+  <div class="tab-lens" aria-hidden="true"><i class="tab-glass"></i><i class="tab-fill"></i><div class="tab-view"><div class="tab-row">${tabFaces}</div></div></div>
   <button type="button" class="add" data-action="add">${icons.plus}</button>`;
+const tabs = createTabs({
+  bar: dock.querySelector('.tabs'),
+  row: dock.querySelector('.tabs .tab-row'),
+  lens: dock.querySelector('.tab-lens'),
+  copy: dock.querySelector('.tab-view .tab-row'),
+}, { count: TABS.length, onPick: (index) => openTab(TABS[index][0]) });
 
 /** What the plus button does here: a term gets a new period, anything else gets a bill. */
 function addTarget() {
@@ -482,16 +493,15 @@ function addTarget() {
 function renderDock() {
   const { services } = store.getData();
   const urgent = reminders(services, today).filter((r) => r.status !== 'later').length + (needsBackup() ? 1 : 0);
-  dock.style.setProperty('--tab', TABS.findIndex(([key]) => key === state.tab));
-  dock.querySelectorAll('[data-tab]').forEach((button) => {
+  tabs.select(TABS.findIndex(([key]) => key === state.tab));
+  dock.querySelectorAll('[data-tab]').forEach((button, i) => {
+    const [key, label] = TABS[i];
+    button.setAttribute('aria-label', key === 'reminders' && urgent ? `${label}, דורשות טיפול: ${urgent}` : label);
     if (button.dataset.tab === state.tab) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  dock.querySelector('.badge')?.remove();
-  if (urgent) {
-    dock.querySelector('[data-tab=reminders]').insertAdjacentHTML('beforeend',
-      `<b class="badge"><span class="sr-only">דורשות טיפול: </span>${urgent}</b>`);
-  }
+  dock.querySelectorAll('.badge').forEach((badge) => badge.remove());
+  if (urgent) dock.querySelectorAll('[data-face=reminders]').forEach((face) => face.insertAdjacentHTML('beforeend', `<b class="badge">${urgent}</b>`));
   dock.querySelector('.add').setAttribute('aria-label', { bill: 'הוספת חשבונית', renew: 'חידוש התקופה', service: 'הוספת שירות' }[addTarget()]);
 }
 
@@ -1143,7 +1153,7 @@ function keepUpdated(worker) {
   let controlled = Boolean(worker.controller);
   let moving = false;
   const reload = () => {
-    if (document.querySelector('.layer, .lifted')) return setTimeout(reload, 1000);
+    if (document.querySelector('.layer, .lifted, .tab-lens.glass')) return setTimeout(reload, 1000);
     sessionStorage.setItem(UPDATED_KEY, '1');
     location.reload();
   };

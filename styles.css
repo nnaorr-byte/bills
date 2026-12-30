@@ -19,6 +19,10 @@
   --glass: rgb(255 255 255 / 0.74);
   --glass-edge: rgb(11 13 20 / 0.1);
   --glass-light: rgb(255 255 255 / 0.95);
+  --lip: rgb(255 255 255 / 0.95);
+  --lens: rgb(255 255 255 / 0.3);
+  --lens-shine: rgb(255 255 255 / 0.75);
+  --lens-rim: rgb(255 255 255 / 0.95);
   --shadow: 0 10px 30px rgb(20 10 80 / 0.18), 0 1px 3px rgb(20 10 80 / 0.1);
   --scrim: rgb(12 8 40 / 0.42);
   --safe-top: env(safe-area-inset-top, 0px);
@@ -49,6 +53,10 @@
   --glass: rgb(28 31 44 / 0.72);
   --glass-edge: rgb(255 255 255 / 0.18);
   --glass-light: rgb(255 255 255 / 0.22);
+  --lip: rgb(255 255 255 / 0.62);
+  --lens: rgb(120 130 170 / 0.16);
+  --lens-shine: rgb(255 255 255 / 0.22);
+  --lens-rim: rgb(255 255 255 / 0.5);
   --shadow: 0 10px 30px rgb(0 0 0 / 0.5);
   --scrim: rgb(0 0 0 / 0.62);
 }
@@ -235,8 +243,14 @@ h1 {
 [data-theme='dark'] .vessel::before { inset: -8% -14% -18%; opacity: 0.85; }
 .vessel .back { fill: var(--pane); }
 .vessel .edge { fill: none; stroke: var(--lo); stroke-opacity: 0.55; }
-.vessel .depth { fill: none; stroke: var(--lo); stroke-opacity: 0.13; }
-.etched { fill: none; stroke: #fff; stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.92; }
+.vessel .wall { fill: none; stroke: var(--pane); }
+.vessel .seam { fill: none; stroke: var(--lo); stroke-opacity: 0.5; }
+.vessel .lip { fill: none; stroke: var(--lip); }
+.vessel .glint { fill: #fff; opacity: 0.5; }
+.etched { fill: none; stroke: #fff; stroke-width: 4.6; stroke-linecap: round; stroke-linejoin: round; }
+/* Above the water a white mark would vanish in clear glass. */
+.etched.dry { stroke: var(--lo); }
+[data-theme='dark'] .etched.dry { stroke: var(--hi); }
 .level { transform: translateY(var(--y)); }
 .spill { fill: var(--spill); }
 .mark { fill: none; stroke: var(--ink); stroke-width: 1.9; stroke-dasharray: 4 3.5; }
@@ -306,9 +320,10 @@ h1 {
 .shelf { margin-top: 2rem; }
 .starters { margin-top: 1.5rem; }
 .service, .starters button { display: flex; flex-direction: column; align-items: center; width: 100%; padding-bottom: 0.25rem; border-radius: 1.5rem; text-align: center; }
-.shelf .vessel { --size: min(6.25rem, 27vw); margin-bottom: 0.75rem; transition: transform 160ms ease-out; }
-.starters .vessel { --size: min(5rem, 24vw); margin-bottom: 0.75rem; transition: transform 160ms ease-out; }
-.service:active .vessel, .starters button:active .vessel { transform: scale(0.93); }
+.shelf .vessel { --size: min(6.25rem, 27vw); margin-bottom: 0.75rem; transition: transform 300ms cubic-bezier(0.3, 1.6, 0.5, 1); }
+.starters .vessel { --size: min(5rem, 24vw); margin-bottom: 0.75rem; transition: transform 300ms cubic-bezier(0.3, 1.6, 0.5, 1); }
+/* Held glass swells, like the drop in the bottom bar. */
+.service:active .vessel, .starters button:active .vessel { transform: scale(1.12); }
 .service-name, .starters button > span:last-child { font-size: 0.9375rem; font-weight: 500; line-height: 1.25; }
 .service-name { display: -webkit-box; overflow: hidden; max-width: 100%; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .service-amount { font-size: 1.625rem; font-weight: 300; line-height: 1.2; letter-spacing: -0.02em; }
@@ -507,35 +522,53 @@ h1 {
   box-shadow: inset 0 0 0 1px var(--glass-edge), inset 0 1px 1px var(--glass-light), var(--shadow);
   pointer-events: auto;
 }
-.tabs { position: relative; display: flex; flex: 1; padding: 0.25rem; border-radius: 2rem; }
-.tabs button {
+.tabs { position: relative; display: grid; flex: 1; padding: 0.25rem; border-radius: 2rem; touch-action: none; }
+.tab-row, .tab-hits { display: flex; grid-area: 1 / 1; }
+.tab-row { pointer-events: none; }
+.tab-hits button { flex: 1; border-radius: 1.75rem; }
+.tab-face {
   position: relative;
   display: grid;
   flex: 1;
   place-items: center;
   align-content: center;
   height: 3.25rem;
-  border-radius: 1.75rem;
   font-size: 0.75rem;
   font-weight: 600;
-  transition: color 160ms ease-out, transform 120ms ease-out;
 }
-.tabs button:active { transform: scale(0.95); }
-.tabs button[aria-current] { color: var(--on-accent); }
-.tab-pill {
-  position: absolute;
-  inset-block: 0.25rem;
-  inset-inline-start: 0.25rem;
-  width: calc((100% - 0.5rem) / 3);
-  border-radius: 1.75rem;
+.tab-row .fill { fill: transparent; }
+
+/* The selection: colour at rest, clear glass while it is held or on its way. Placed by js/tabs.js. */
+.tab-lens { position: absolute; border-radius: 1.75rem; will-change: transform; }
+.tab-glass, .tab-fill, .tab-view { position: absolute; inset: 0; border-radius: inherit; }
+.tab-fill {
   background: linear-gradient(color-mix(in oklab, var(--accent-fill) 82%, white), var(--accent-fill) 60%);
   box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.55), 0 4px 12px color-mix(in srgb, var(--accent-fill) 35%, transparent);
-  transform: translateX(calc(var(--tab, 0) * -100%));
-  transition: transform 340ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  transition: opacity 220ms ease-out;
 }
-.tabs .fill { fill: transparent; transition: fill 200ms ease-out; }
-.tabs [aria-current] .fill { fill: color-mix(in srgb, currentColor 32%, transparent); }
-.tabs svg { width: 1.5rem; height: 1.5rem; }
+.tab-glass {
+  background:
+    radial-gradient(120% 90% at 50% -20%, var(--lens-shine), transparent 60%),
+    linear-gradient(var(--lens), var(--lens));
+  box-shadow:
+    inset 0 0 0 0.5px var(--lens-rim),
+    inset 0 1.5px 1.5px var(--lens-rim),
+    inset 0 -1.5px 2px var(--lens-rim),
+    inset 3px 0 5px -2px rgb(255 70 120 / 0.45),
+    inset -3px 0 5px -2px rgb(40 170 255 / 0.5),
+    inset 0 -8px 12px -8px color-mix(in srgb, var(--accent-fill) 45%, transparent),
+    0 8px 22px rgb(20 10 80 / 0.22);
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+.tab-view { isolation: isolate; overflow: hidden; color: var(--on-accent); transition: color 180ms ease-out; }
+/* Measured from the left, also in Hebrew. */
+.tab-view .tab-row { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.tab-view .fill { fill: color-mix(in srgb, currentColor 32%, transparent); }
+.tab-lens.glass .tab-fill { opacity: 0; transition-duration: 140ms; }
+.tab-lens.glass .tab-glass { opacity: 1; -webkit-backdrop-filter: blur(3px) saturate(200%) brightness(1.05); backdrop-filter: blur(3px) saturate(200%) brightness(1.05); }
+.tab-lens.glass .tab-view { color: var(--accent); }
+.tab-row svg { width: 1.5rem; height: 1.5rem; }
 .badge {
   position: absolute;
   top: 0.25rem;
@@ -775,8 +808,8 @@ h1 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pill:active, .tabs button:active, .add:active { transform: none; }
-  .switch::before, .tab-pill, .vessel { transition: none; }
+  .pill:active, .add:active, .service:active .vessel, .starters button:active .vessel { transform: none; }
+  .switch::before, .vessel { transition: none; }
   .filling .level, .liquid .wave { animation: none; }
   .layer { animation: fade 200ms ease-out; }
   .toast { animation-name: fade; }
@@ -785,9 +818,11 @@ h1 {
 
 @media (prefers-reduced-transparency: reduce) {
   .tabs, .add { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .tab-lens.glass .tab-glass { background: var(--accent-soft); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 @media (prefers-contrast: more) {
   :root, :root[data-theme='dark'] { --ink-2: var(--ink); --line: var(--ink); --track: #8b8fa3; --glass-edge: var(--ink); }
   .tabs, .add { background: var(--surface); }
+  .tab-glass { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
 }
