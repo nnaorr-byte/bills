@@ -301,6 +301,25 @@ export function reminders(services, today) {
     .sort((a, b) => (a.service.plan.contactDate < b.service.plan.contactDate ? -1 : 1));
 }
 
+// ---------- backup reminder ----------
+
+const BACKUP_DAYS = 30; // between backups, once something changed
+const FIRST_BACKUP_DAYS = 7; // from the first service, when nothing was ever saved
+
+/** A short mark of the content. The order of the services is left out: moving one is no reason for a backup. */
+export function fingerprint(services) {
+  let hash = 5381;
+  for (const char of JSON.stringify([...services].sort((a, b) => (a.id < b.id ? -1 : 1)))) hash = (Math.imul(hash, 33) ^ char.codePointAt(0)) >>> 0;
+  return hash.toString(36);
+}
+
+/** last: date of the last backup. mark: its fingerprint. since: the day the first service was added. */
+export function backupDue(services, { last, mark, since }, today) {
+  if (!services.length) return false;
+  if (!isISODate(last)) return isISODate(since) && daysBetween(since, today) >= FIRST_BACKUP_DAYS;
+  return daysBetween(last, today) >= BACKUP_DAYS && fingerprint(services) !== mark;
+}
+
 // ---------- backup validation ----------
 
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');

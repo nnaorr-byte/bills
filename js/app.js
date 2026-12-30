@@ -1,6 +1,6 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, compare, compareBill, expectedAt, groupOf, isISODate,
-  monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
+  isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import * as store from './store.js';
@@ -17,9 +17,11 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.5.0'; // the same as in sw.js
+const VERSION = '2.6.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
+const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
+const SINCE_KEY = 'fixed-bills.since';
 const CHART_BARS = 8;
 const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
 
@@ -241,15 +243,40 @@ function planFacts(service) {
     <dl class="facts">${fact('ליצור קשר עד', contactDate)}${fact('סיום החבילה', endDate)}</dl>`;
 }
 
+const needsBackup = () => backupDue(store.getData().services, {
+  last: localStorage.getItem(BACKUP_KEY),
+  mark: localStorage.getItem(BACKUP_MARK_KEY),
+  since: localStorage.getItem(SINCE_KEY),
+}, today);
+
+/** Remembers when the first service was added, for the first backup reminder. */
+function noteFirstUse() {
+  if (!store.getData().services.length) localStorage.removeItem(SINCE_KEY);
+  else if (!localStorage.getItem(SINCE_KEY)) {
+    try { localStorage.setItem(SINCE_KEY, today); } catch { /* No room: only this reminder is lost. */ }
+  }
+}
+
+function backupCard() {
+  const last = localStorage.getItem(BACKUP_KEY);
+  const changed = localStorage.getItem(BACKUP_MARK_KEY) ? ', והנתונים השתנו מאז' : '';
+  return `<section class="card backup-card">
+    <h2 class="row-name">הגיע הזמן לשמור גיבוי</h2>
+    <p class="row-sub">${isISODate(last) ? `הגיבוי האחרון נשמר ב-${fmtDate(last)}${changed}.` : 'עוד לא נשמר גיבוי.'} הנתונים שמורים רק במכשיר הזה.</p>
+    <div class="actions"><button type="button" class="pill primary" data-action="backup">שמירת גיבוי</button></div>
+  </section>`;
+}
+
 function remindersScreen() {
   const list = reminders(store.getData().services, today);
+  const card = needsBackup() ? backupCard() : '';
   if (!list.length) {
-    return screen('תזכורות', `<div class="empty">
+    return screen('תזכורות', `${card}<div class="empty">
       <p class="empty-title">אין תאריכי סיום</p>
       <p>כשמוסיפים תאריך סיום לחבילה או לביטוח, התזכורת לחדש או ליצור קשר מופיעה כאן.</p>
     </div>`);
   }
-  return screen('תזכורות', `<ul class="cards">${list.map((r) => `
+  return screen('תזכורות', `${card}<ul class="cards">${list.map((r) => `
     <li class="card">
       <button type="button" class="row" data-action="open" data-id="${r.service.id}">
         ${serviceVessel(r.service)}
@@ -454,7 +481,7 @@ function addTarget() {
 /** Updates the dock in place, so that the selection slides from tab to tab. */
 function renderDock() {
   const { services } = store.getData();
-  const urgent = reminders(services, today).filter((r) => r.status !== 'later').length;
+  const urgent = reminders(services, today).filter((r) => r.status !== 'later').length + (needsBackup() ? 1 : 0);
   dock.style.setProperty('--tab', TABS.findIndex(([key]) => key === state.tab));
   dock.querySelectorAll('[data-tab]').forEach((button) => {
     if (button.dataset.tab === state.tab) button.setAttribute('aria-current', 'page');
@@ -979,10 +1006,13 @@ async function addToCalendar(service) {
 }
 
 async function backup() {
-  const file = new File([JSON.stringify(store.getData(), null, 2)], `bills-backup-${today}.json`, { type: 'application/json' });
+  const data = store.getData();
+  const file = new File([JSON.stringify(data, null, 2)], `bills-backup-${today}.json`, { type: 'application/json' });
   if (!(await deliver(file))) return;
   localStorage.setItem(BACKUP_KEY, today);
+  localStorage.setItem(BACKUP_MARK_KEY, fingerprint(data.services));
   render();
+  toast('הגיבוי נשמר');
 }
 
 function restore() {
@@ -1001,7 +1031,11 @@ function restore() {
       message: `בגיבוי ${incoming.services.length} שירותים.${current ? ` הם יחליפו את ${current} השירותים שבמכשיר.` : ''}`,
       actions: [{ label: 'שחזור', value: true, destructive: current > 0 }],
     });
-    if (yes && save(() => incoming)) toast('הגיבוי שוחזר');
+    if (!yes || !save(() => incoming)) return;
+    // What is on the device now is also in the file.
+    localStorage.setItem(BACKUP_MARK_KEY, fingerprint(store.getData().services));
+    render();
+    toast('הגיבוי שוחזר');
   };
   input.click();
 }
@@ -1087,7 +1121,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => rend
 
 installGlass();
 store.load();
-store.subscribe(() => render());
+noteFirstUse();
+store.subscribe(() => {
+  noteFirstUse();
+  render();
+});
 render({ entering: true });
 applyRoute(false);
 if (store.loadFailed) toast('הנתונים השמורים לא נקראו. אפשר לשחזר מגיבוי בהגדרות.');
