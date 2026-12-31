@@ -1,6 +1,6 @@
 import {
   CARD_COLORS, CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
-  LAST_CARD_DAY, MAX_PAYMENTS, isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  LAST_CARD_DAY, MAX_PAYMENTS, isISODate, lateBills, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import {
@@ -22,7 +22,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.10.0'; // the same as in sw.js
+const VERSION = '2.11.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -229,8 +229,13 @@ function planActions(r) {
   </div>`;
 }
 
+/** The charge a payment by card is counted in. */
+const chargeFact = (card, date, label = 'נספר בחיוב') =>
+  `<div class="fact"><dt>${label}<small>${esc(card.name)}</small></dt><dd>${monthTitle(chargeMonth(card, date))}</dd></div>`;
+
 function planFacts(service) {
-  const { startDate, endDate, contactDate, nextPrice, payments } = service.plan;
+  const { startDate, endDate, contactDate, nextPrice, payments, paidOn } = service.plan;
+  const payer = store.getCard(service.card);
   const impact = yearlyImpact(service);
   const price = (label, value, tone = '') => `<div class="${tone}"><dt>${label}</dt><dd>${value}</dd></div>`;
   // A period always shows its years: 18 January to 17 January says nothing.
@@ -241,7 +246,8 @@ function planFacts(service) {
         ${price('לכל התקופה', money(service.expected))}
         ${price('לחודש', money(Math.round(service.expected / monthsIn(startDate, endDate))))}
       </dl>`}
-      <dl class="facts">${fact('תחילת התקופה', startDate)}${fact('סיום התקופה', endDate)}${fact('לחדש עד', contactDate)}${payments && service.expected != null
+      <dl class="facts">${fact('תחילת התקופה', startDate)}${fact('סיום התקופה', endDate)}${fact('לחדש עד', contactDate)}${paidOn ? fact('תאריך תשלום', paidOn) : ''}${payer
+        ? chargeFact(payer, paidOn ?? startDate, payments ? 'נספר החל מחיוב' : 'נספר בחיוב') : ''}${payments && service.expected != null
         ? `<div class="fact"><dt>תשלומים</dt><dd>${payments} של ${money(Math.round(service.expected / payments))}</dd></div>` : ''}</dl>`;
   }
   return `${service.kind === 'usage' && nextPrice == null ? '' : `<dl class="prices">
@@ -278,17 +284,30 @@ function backupCard() {
   </section>`;
 }
 
+function lateBill({ service, last }) {
+  return `<li class="card">
+    <button type="button" class="row" data-action="open" data-id="${service.id}">
+      ${serviceVessel(service)}
+      <span class="row-main"><span class="row-name">${esc(service.name)}</span>
+      <span class="row-sub alert">התשלום הקודם היה ב-${fmtDate(last.date)}, והבא עוד לא הוזן</span></span>
+      <span class="chevron">${icons.forward}</span>
+    </button>
+    <div class="actions"><button type="button" class="pill primary" data-action="new-bill" data-id="${service.id}">הזנת החשבונית</button></div>
+  </li>`;
+}
+
 function remindersScreen() {
   const list = reminders(store.getData().services, today);
   const card = needsBackup() ? backupCard() : '';
   const charges = store.getData().cards.map((c) => ({ card: c, month: dueMonth(c, today) })).filter((x) => x.month);
-  if (!list.length && !charges.length) {
+  const late = lateBills(store.getData().services, today);
+  if (!list.length && !charges.length && !late.length) {
     return screen('תזכורות', `${card}<div class="empty">
-      <p class="empty-title">אין תאריכי סיום</p>
-      <p>כשמוסיפים תאריך סיום לחבילה או לביטוח, התזכורת לחדש או ליצור קשר מופיעה כאן.</p>
+      <p class="empty-title">אין תזכורות</p>
+      <p>כאן מופיעים חבילה או ביטוח שצריך לחדש, וחשבונית שהגיע זמנה ועוד לא הוזנה.</p>
     </div>`);
   }
-  return screen('תזכורות', `${card}<ul class="cards">${charges.map(chargeReminder).join('')}${list.map((r) => `
+  return screen('תזכורות', `${card}<ul class="cards">${charges.map(chargeReminder).join('')}${late.map(lateBill).join('')}${list.map((r) => `
     <li class="card">
       <button type="button" class="row" data-action="open" data-id="${r.service.id}">
         ${serviceVessel(r.service)}
@@ -425,7 +444,7 @@ function detailView(service) {
   const hero = selected ? billHero(service, selected) : priceHero(service, now);
   const payer = store.getCard(service.card);
   const card = [
-    hero.paid ? `<dl class="facts"><div class="fact"><dt>תאריך תשלום</dt><dd>${fmtDate(hero.paid)}</dd></div>${payer ? `<div class="fact"><dt>נספר בחיוב<small>${esc(payer.name)}</small></dt><dd>${monthTitle(chargeMonth(payer, hero.paid))}</dd></div>` : ''}${hero.lines.join('')}</dl>`
+    hero.paid ? `<dl class="facts"><div class="fact"><dt>תאריך תשלום</dt><dd>${fmtDate(hero.paid)}</dd></div>${payer ? chargeFact(payer, hero.paid) : ''}${hero.lines.join('')}</dl>`
       : hero.lines.length ? `<dl class="facts">${hero.lines.join('')}</dl>` : '',
     !hero.lines.length && hero.hint ? `<p class="hint">${hero.hint}</p>` : '',
     hero.add ? '<div class="actions"><button type="button" class="pill primary" data-action="new-bill">הוספת חשבונית</button></div>' : '',
@@ -500,10 +519,10 @@ function waitingCard({ waiting, month }) {
 }
 
 /** How a service was paid in the month or the charge on the screen. */
-function paymentText({ service, cost, date, part, parts }) {
+function paymentText({ cost, date, assumed, part, parts }) {
   if (cost == null) return 'לא הוזן תשלום';
   if (parts > 1) return `תשלום ${part} מתוך ${parts}`;
-  if (date) return `${service.kind === 'term' ? 'התקופה התחילה' : 'שולם'} ב-${dayAndMonth.format(asDate(date))}`;
+  if (date) return `${assumed ? 'התקופה התחילה' : 'שולם'} ב-${dayAndMonth.format(asDate(date))}`;
   return cost ? 'מחיר קבוע לכל חודש' : 'אין תשלום בחיוב הזה';
 }
 
@@ -722,7 +741,7 @@ function addTarget() {
 function renderDock() {
   const { services, cards } = store.getData();
   const urgent = reminders(services, today).filter((r) => r.status !== 'later').length
-    + cards.filter((card) => dueMonth(card, today)).length + (needsBackup() ? 1 : 0);
+    + lateBills(services, today).length + cards.filter((card) => dueMonth(card, today)).length + (needsBackup() ? 1 : 0);
   tabs.select(TABS.findIndex(([key]) => key === state.tab));
   dock.querySelectorAll('[data-tab]').forEach((button, i) => {
     const [key, label] = TABS[i];
@@ -939,7 +958,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
       const dated = isISODate(from) && isISODate(to) && from <= to;
       const change = renew ? compare(amount, service.expected) : null;
       note.innerHTML = amount != null && dated
-        ? [perMonth(amount, monthsIn(from, to)), change && versus({ ...change, against: 'period' })].filter(Boolean).join(', ')
+        ? [perMonth(amount, monthsIn(from, to)), !f.paidOn.value && cards.length > 0 && 'בלי תאריך תשלום, נספר בתחילת התקופה', change && versus({ ...change, against: 'period' })].filter(Boolean).join(', ')
         : renew && service.expected != null ? `התקופה הקודמת: ${money(service.expected)}`
           : 'המחיר לכל התקופה, גם אם משלמים בתשלומים. בסכום לחודש הוא מחולק לפי מספר החודשים.';
     }
@@ -965,6 +984,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
         ${field('מחיר', amountInput('expected', expected))}
         <div data-for="usage fixed">${field('חיוב', `<select name="cycle">${options(Object.entries(CYCLES), service?.cycle ?? CATEGORIES[cat].cycle)}</select>`)}</div>
         <div data-for="term">${field('מספר תשלומים', `<select name="payments">${paymentOptions(plan?.payments)}</select>`)}</div>
+        <div data-for="term">${field('תאריך תשלום<small>לא חובה</small>', `<input type="date" name="paidOn" value="${plan?.paidOn ?? ''}" />`)}</div>
       </div>
       <p class="footnote" data-note aria-live="polite"></p>
       ${cards.length && !renew ? `<h2 class="group-title pay-title" id="pay-title">איך משלמים</h2>
@@ -1063,7 +1083,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
             ok = false;
           }
           const payments = Number(f.payments.value);
-          nextPlan = { ...(isTerm && { startDate }), endDate, contactDate, nextPrice: next.value, ...(isTerm && payments > 1 && { payments }) };
+          nextPlan = { ...(isTerm && { startDate }), endDate, contactDate, nextPrice: next.value, ...(isTerm && payments > 1 && { payments }), ...(isTerm && isISODate(f.paidOn.value) && { paidOn: f.paidOn.value }) };
         }
       }
       if (!ok) return false;
@@ -1169,6 +1189,7 @@ function billForm({ serviceId = null, bill = null, date = today } = {}) {
       <div class="fields">
         ${field('שירות', `<select name="service" ${bill ? 'disabled' : ''}>${options(services.map((s) => [s.id, s.name]), chosen.id)}</select>`)}
         ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך תשלום', `<input type="date" name="date" value="${bill?.date ?? date}" />`)}
+        ${bill?.endDate ? field('תאריך תשלום<small>לא חובה</small>', `<input type="date" name="paidOn" value="${bill.paidOn ?? ''}" />`) : ''}
       </div>
       <div class="fields" data-months>
         ${field('מחודש', `<select name="from">${monthOptions(bill?.from)}</select>`)}
@@ -1214,7 +1235,7 @@ function billForm({ serviceId = null, bill = null, date = today } = {}) {
       if (!amount.ok || !isISODate(date) || late || badSpan) return false;
       const entry = {
         id: bill?.id ?? newId(), amount: amount.value, date,
-        ...(bill?.endDate && { endDate: bill.endDate, ...(bill.payments && { payments: bill.payments }) }), ...months,
+        ...(bill?.endDate && { endDate: bill.endDate, payments: bill.payments, paidOn: f.paidOn.value }), ...months,
       };
       const target = f.service.value;
       const saved = save((d) => {

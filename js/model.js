@@ -64,6 +64,7 @@ export const CARD_COLORS = { blue: 'כחול', rose: 'ורוד', gold: 'זהב',
 export const LAST_CARD_DAY = 28; // a day that every month has
 
 export const SOON_DAYS = 14;
+const LATE_DAYS = 7; // a bill rarely comes on the same day every time
 export const DEFAULT_LEAD_DAYS = 30;
 const MAX_AMOUNT = 1_000_000;
 /** In how many payments the price of a period can be split. One payment is not written down. */
@@ -284,8 +285,10 @@ export function withOrder(data, today, order) {
 
 /** Closes the current period of a term into the history and opens the next one. */
 export function renewed(service, { price, plan }) {
-  const { startDate, endDate, payments } = service.plan;
-  const past = service.expected == null ? [] : [{ id: newId(), amount: service.expected, date: startDate, endDate, ...(payments && { payments }) }];
+  const { startDate, endDate, payments, paidOn } = service.plan;
+  const past = service.expected == null ? [] : [{
+    id: newId(), amount: service.expected, date: startDate, endDate, ...(payments && { payments }), ...(paidOn && { paidOn }),
+  }];
   return { ...service, expected: price, plan, bills: [...service.bills, ...past] };
 }
 
@@ -305,6 +308,28 @@ export function reminders(services, today) {
       return { service, status, days, daysToEnd: daysBetween(today, endDate) };
     })
     .sort((a, b) => (a.service.plan.contactDate < b.service.plan.contactDate ? -1 : 1));
+}
+
+/** The same day some months later, or the last day of a shorter month. */
+function monthsLater(iso, n) {
+  const month = addMonths(iso.slice(0, 7), n);
+  const last = addDays(`${addMonths(month, 1)}-01`, -1);
+  const day = month + iso.slice(7);
+  return day < last ? day : last;
+}
+
+/**
+ * Services whose next bill should have been entered by now, the longest wait first.
+ * Only where a bill is entered every time: a price for every month needs none, and before the first bill nothing is known.
+ */
+export function lateBills(services, today) {
+  return services
+    .filter((s) => s.kind === 'usage' || (s.kind === 'fixed' && s.cycle > 1))
+    .map((service) => ({ service, last: latestBill(service) }))
+    .filter(({ last }) => last)
+    .map((x) => ({ ...x, expected: monthsLater(x.last.date, Math.max(x.service.cycle, billMonths(x.service, x.last))) }))
+    .filter(({ expected }) => addDays(expected, LATE_DAYS) <= today)
+    .sort((a, b) => (a.expected < b.expected ? -1 : 1));
 }
 
 // ---------- backup reminder ----------
@@ -332,7 +357,11 @@ export function backupDue(data, { last, mark, since }, today) {
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const amountOrNull = (v) => (typeof v === 'number' && v >= 0 && v <= MAX_AMOUNT ? round2(v) : null);
 
-const split = (n) => Number.isInteger(n) && n > 1 && n <= MAX_PAYMENTS && { payments: n };
+/** How a period was paid, when it was not all at once on its first day. */
+const payment = ({ payments, paidOn }) => ({
+  ...(Number.isInteger(payments) && payments > 1 && payments <= MAX_PAYMENTS && { payments }),
+  ...(isISODate(paidOn) && { paidOn }),
+});
 
 /** Turns untrusted JSON into clean data. Throws when it is not a backup of this app. */
 export function normalizeData(raw) {
@@ -376,7 +405,7 @@ export function normalizeData(raw) {
         contactDate: isISODate(s.plan.contactDate)
           ? s.plan.contactDate
           : addDays(s.plan.endDate, -DEFAULT_LEAD_DAYS),
-        ...(kind === 'term' && split(s.plan.payments)),
+        ...(kind === 'term' && payment(s.plan)),
       };
     }
     return {
@@ -395,7 +424,7 @@ export function normalizeData(raw) {
         .map((b) => ({
           id: uniqueId(b.id), amount: amountOrNull(b.amount), date: b.date,
           ...(isISODate(b.endDate) && b.endDate >= b.date
-            ? { endDate: b.endDate, ...split(b.payments) }
+            ? { endDate: b.endDate, ...payment(b) }
             : validSpan(b.from, b.to) && { from: b.from, to: b.to }),
         })),
       // Which card pays: its id, 'none' for no card, or nothing at all while the owner has not said.

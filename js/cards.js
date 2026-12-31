@@ -65,20 +65,21 @@ function priceOn(service, date) {
 /**
  * What left the account for a service in a month: in full, by the date of payment, and by card in the charge that holds that date.
  * cost 0: nothing was due. cost null: a payment is probably due, but none was entered.
- * part and parts: which payment this is, when the price of a period was split.
+ * part and parts: which payment this is, when the price of a period was split. assumed: the date is only the start of the period.
  */
 export function paymentIn(service, month, today, card = null) {
   const { kind, plan, cycle, bills } = service;
   const monthOf = (date) => (card ? chargeMonth(card, date) : date.slice(0, 7));
-  // A term is paid when it starts; its past periods are kept as bills with that same date.
-  const payments = [...bills, ...(kind === 'term' ? [{ date: plan.startDate, amount: service.expected, payments: plan.payments }] : [])]
-    .map(({ date, amount, payments: parts = 1 }) => ({ date, amount, parts, part: monthSpan(monthOf(date), month) }))
+  // A term is paid when it starts, unless its day of payment is known; its past periods are kept as bills.
+  const payments = [...bills, ...(kind === 'term' ? [{ ...plan, date: plan.startDate, amount: service.expected }] : [])]
+    .map(({ date, endDate, paidOn, amount, payments: parts = 1 }) => ({ date: paidOn ?? date, assumed: Boolean(endDate) && !paidOn, amount, parts }))
+    .map((p) => ({ ...p, part: monthSpan(monthOf(p.date), month) }))
     .filter((p) => p.part >= 1 && p.part <= p.parts)
     .sort((a, b) => (a.date < b.date ? 1 : -1));
   if (payments.length) {
     const cost = payments.some((p) => p.amount == null) ? null : payments.reduce((sum, p) => sum + p.amount / p.parts, 0);
-    const [{ date, part, parts }] = payments;
-    return { cost, date, part, parts };
+    const [{ date, assumed, part, parts }] = payments;
+    return { cost, date, assumed, part, parts };
   }
   if (kind === 'term') return { cost: 0 };
   // An agreed price for every month needs no bill.
