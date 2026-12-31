@@ -1,7 +1,7 @@
 // Credit cards: one charge a month, and what a whole month really cost.
 // A service that is paid by card is already inside the charge of that card, so it is never counted twice.
 // Pure logic, like model.js. Months are 'YYYY-MM'; the month of a charge is the month it is billed in.
-import { addDays, addMonths, billMonths, compare, monthSpan, monthsIn, pastPeriods, standing } from './model.js';
+import { addDays, addMonths, billMonths, compare, monthSpan, standing } from './model.js';
 
 export const chargeDate = (card, month) => `${month}-${String(card.day).padStart(2, '0')}`;
 
@@ -44,13 +44,15 @@ export function shownMonth(cards, today) {
   return !started && cards.some((card) => chargeIn(card, before)) ? before : month;
 }
 
-/** What a service cost in a month, as it was known on that date; null when no amount is known. */
-export function monthlyCost(service, date) {
-  if (service.kind === 'term') {
-    const past = date < service.plan.startDate && pastPeriods(service).find((b) => b.date <= date);
-    if (past) return past.amount / monthsIn(past.date, past.endDate);
-  }
-  const known = service.kind === 'term' ? [] : service.bills.filter((b) => b.date <= date);
+const sumOf = (list) => Math.round(list.reduce((sum, n) => sum + n, 0));
+const lastDay = (month) => addDays(`${addMonths(month, 1)}-01`, -1);
+
+/** The charge that a payment by card comes down in: from the billing day on it waits for the next month. */
+export const chargeMonth = (card, date) => addMonths(date.slice(0, 7), Number(date.slice(8)) < card.day ? 0 : 1);
+
+/** The agreed price of one month, as it was known on that date; null when there is none. */
+function priceOn(service, date) {
+  const known = service.bills.filter((b) => b.date <= date);
   const { amount, months } = standing({
     ...service,
     bills: known.length ? known : service.bills,
@@ -60,39 +62,44 @@ export function monthlyCost(service, date) {
   return amount == null ? null : amount / months;
 }
 
-const sumOf = (list) => Math.round(list.reduce((sum, n) => sum + n, 0));
-
-/** The date that stands for a month: its last day, or today while it is not over. */
-export function dateOf(month, today) {
-  const end = addDays(`${addMonths(month, 1)}-01`, -1);
-  return end < today ? end : today;
-}
-
 /**
- * What was really paid for a service in a month, in full, by the date of payment.
- * 0: nothing was due. null: a payment is probably due, but none was entered.
+ * What left the account for a service in a month: in full, by the date of payment, and by card in the charge that holds that date.
+ * cost 0: nothing was due. cost null: a payment is probably due, but none was entered.
+ * part and parts: which payment this is, when the price of a period was split.
  */
-export function paidIn(service, month, today) {
+export function paymentIn(service, month, today, card = null) {
   const { kind, plan, cycle, bills } = service;
+  const monthOf = (date) => (card ? chargeMonth(card, date) : date.slice(0, 7));
   // A term is paid when it starts; its past periods are kept as bills with that same date.
-  const payments = [...bills, ...(kind === 'term' ? [{ date: plan.startDate, amount: service.expected }] : [])]
-    .filter((p) => p.date.slice(0, 7) === month);
-  if (payments.length) return payments.some((p) => p.amount == null) ? null : payments.reduce((sum, p) => sum + p.amount, 0);
-  if (kind === 'term') return 0;
+  const payments = [...bills, ...(kind === 'term' ? [{ date: plan.startDate, amount: service.expected, payments: plan.payments }] : [])]
+    .map(({ date, amount, payments: parts = 1 }) => ({ date, amount, parts, part: monthSpan(monthOf(date), month) }))
+    .filter((p) => p.part >= 1 && p.part <= p.parts)
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (payments.length) {
+    const cost = payments.some((p) => p.amount == null) ? null : payments.reduce((sum, p) => sum + p.amount / p.parts, 0);
+    const [{ date, part, parts }] = payments;
+    return { cost, date, part, parts };
+  }
+  if (kind === 'term') return { cost: 0 };
   // An agreed price for every month needs no bill.
-  if (kind === 'fixed' && cycle === 1) return monthlyCost(service, dateOf(month, today));
+  if (kind === 'fixed' && cycle === 1) {
+    const end = card ? chargePeriod(card, month).to : lastDay(month);
+    return { cost: priceOn(service, end < today ? end : today) };
+  }
   const covered = bills.some((b) => {
-    const gap = monthSpan(b.date.slice(0, 7), month) - 1;
+    const gap = monthSpan(monthOf(b.date), month) - 1;
     return gap >= 0 ? gap < billMonths(service, b) : -gap < cycle;
   });
-  return covered ? 0 : null;
+  return { cost: covered ? 0 : null };
 }
 
-/** The services one card pays for, from the most expensive down. */
-export function paidBy(card, services, date) {
+const byCost = (a, b) => (b.cost ?? -1) - (a.cost ?? -1);
+
+/** The services one card pays for, and what each of them put into the charge of a month. The most expensive comes first. */
+export function paidBy(card, services, month, today) {
   const list = services.filter((s) => s.card === card.id)
-    .map((service) => ({ service, cost: monthlyCost(service, date) }))
-    .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1));
+    .map((service) => ({ service, ...paymentIn(service, month, today, card) }))
+    .sort(byCost);
   return { list, total: sumOf(list.map((x) => x.cost ?? 0)) };
 }
 
@@ -108,13 +115,17 @@ export function monthPicture({ cards, services }, month, today) {
     })
     .map((card) => ({ card, charge: chargeIn(card, month), due: chargeDate(card, month) <= today }));
   const outside = services.filter((s) => !s.card || s.card === 'none')
-    .map((service) => ({ service, cost: paidIn(service, month, today) }));
+    .map((service) => ({ service, ...paymentIn(service, month, today) }))
+    .sort(byCost);
+  const inside = rows.filter((r) => r.charge).map(({ card }) => ({ card, ...paidBy(card, services, month, today) }));
   const waiting = outside.filter((x) => x.cost == null);
   const missing = rows.filter((r) => !r.charge);
   const charged = sumOf(rows.map((r) => r.charge?.amount ?? 0));
   const rest = sumOf(outside.map((x) => x.cost ?? 0));
+  const inCards = sumOf(inside.map((x) => x.total));
   return {
-    month, rows, missing, outside, waiting, charged, rest, total: charged + rest,
+    month, rows, missing, waiting, charged, inCards, rest, total: charged + rest,
+    payers: [{ card: null, list: outside, total: rest }, ...inside].filter((p) => p.list.length),
     complete: rows.length > 0 && !missing.length && !waiting.length,
   };
 }

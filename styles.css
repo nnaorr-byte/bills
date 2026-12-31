@@ -433,6 +433,10 @@ h1 {
 .fact dd { flex: none; max-width: 60%; font-weight: 600; text-align: end; }
 .breakdown { padding-block: 0.25rem; }
 .sum { font-weight: 700; }
+.payer + .group { margin-top: 0.75rem; }
+/* What a line above is made of */
+.fact.part { padding: 0 0 0.5rem; padding-inline-start: 1rem; border-top: 0; font-size: 0.9375rem; }
+.fact.part dd { color: var(--ink-2); font-weight: 400; }
 .sum dt { color: var(--ink); }
 .percent { display: inline-block; min-width: 3rem; font-weight: 400; }
 .percent:empty { display: none; }

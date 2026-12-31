@@ -1,10 +1,10 @@
 import {
   CARD_COLORS, CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
-  LAST_CARD_DAY, isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  LAST_CARD_DAY, MAX_PAYMENTS, isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import {
-  averageMonth, chargeDate, chargeIn, chargePeriod, chargedMonths, compareCharge, compareMonth, dateOf, dueMonth, monthPicture, paidBy, shownMonth,
+  averageMonth, chargeDate, chargeIn, chargeMonth, chargePeriod, chargedMonths, compareCharge, compareMonth, dueMonth, monthPicture, paidBy, shownMonth,
   sortedCharges, suggestChargeMonth,
 } from './cards.js';
 import * as store from './store.js';
@@ -22,7 +22,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.9.0'; // the same as in sw.js
+const VERSION = '2.10.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -230,7 +230,7 @@ function planActions(r) {
 }
 
 function planFacts(service) {
-  const { startDate, endDate, contactDate, nextPrice } = service.plan;
+  const { startDate, endDate, contactDate, nextPrice, payments } = service.plan;
   const impact = yearlyImpact(service);
   const price = (label, value, tone = '') => `<div class="${tone}"><dt>${label}</dt><dd>${value}</dd></div>`;
   // A period always shows its years: 18 January to 17 January says nothing.
@@ -241,7 +241,8 @@ function planFacts(service) {
         ${price('לכל התקופה', money(service.expected))}
         ${price('לחודש', money(Math.round(service.expected / monthsIn(startDate, endDate))))}
       </dl>`}
-      <dl class="facts">${fact('תחילת התקופה', startDate)}${fact('סיום התקופה', endDate)}${fact('לחדש עד', contactDate)}</dl>`;
+      <dl class="facts">${fact('תחילת התקופה', startDate)}${fact('סיום התקופה', endDate)}${fact('לחדש עד', contactDate)}${payments && service.expected != null
+        ? `<div class="fact"><dt>תשלומים</dt><dd>${payments} של ${money(Math.round(service.expected / payments))}</dd></div>` : ''}</dl>`;
   }
   return `${service.kind === 'usage' && nextPrice == null ? '' : `<dl class="prices">
       ${service.expected == null ? '' : price('בחבילה', money(service.expected))}
@@ -387,8 +388,8 @@ function billHero(service, bill) {
   };
 }
 
-/** Paid once in a few months and not by card: the date of every payment decides which month it belongs to. */
-const needsDates = (card, cycle) => cycle > 1 && store.getData().cards.length > 0 && !store.getCard(card);
+/** Paid once in a few months: the date of every payment decides which month or which charge it belongs to. */
+const needsDates = (cycle) => cycle > 1 && store.getData().cards.length > 0;
 
 function priceHero(service, now) {
   const { amount, months, main } = now;
@@ -402,7 +403,7 @@ function priceHero(service, now) {
   if (service.kind === 'fixed') {
     return {
       percent: offset(main), label: 'מחיר קבוע', amount, note: amount == null ? '' : CYCLES[service.cycle],
-      lines: [], add: true, hint: needsDates(service.card, service.cycle)
+      lines: [], add: true, hint: needsDates(service.cycle)
         ? 'מזינים כל תשלום עם התאריך שלו, כדי שייספר בחודש הנכון.' : 'אין צורך להזין כל חיוב. מוסיפים חשבונית רק כשהסכום השתנה.',
     };
   }
@@ -422,8 +423,9 @@ function detailView(service) {
     <button type="button" class="text-button edit" data-action="edit-service" data-id="${service.id}">עריכה</button>`;
 
   const hero = selected ? billHero(service, selected) : priceHero(service, now);
+  const payer = store.getCard(service.card);
   const card = [
-    hero.paid ? `<dl class="facts"><div class="fact"><dt>תאריך תשלום</dt><dd>${fmtDate(hero.paid)}</dd></div>${hero.lines.join('')}</dl>`
+    hero.paid ? `<dl class="facts"><div class="fact"><dt>תאריך תשלום</dt><dd>${fmtDate(hero.paid)}</dd></div>${payer ? `<div class="fact"><dt>נספר בחיוב<small>${esc(payer.name)}</small></dt><dd>${monthTitle(chargeMonth(payer, hero.paid))}</dd></div>` : ''}${hero.lines.join('')}</dl>`
       : hero.lines.length ? `<dl class="facts">${hero.lines.join('')}</dl>` : '',
     !hero.lines.length && hero.hint ? `<p class="hint">${hero.hint}</p>` : '',
     hero.add ? '<div class="actions"><button type="button" class="pill primary" data-action="new-bill">הוספת חשבונית</button></div>' : '',
@@ -497,23 +499,44 @@ function waitingCard({ waiting, month }) {
   </section>`;
 }
 
+/** How a service was paid in the month or the charge on the screen. */
+function paymentText({ service, cost, date, part, parts }) {
+  if (cost == null) return 'לא הוזן תשלום';
+  if (parts > 1) return `תשלום ${part} מתוך ${parts}`;
+  if (date) return `${service.kind === 'term' ? 'התקופה התחילה' : 'שולם'} ב-${dayAndMonth.format(asDate(date))}`;
+  return cost ? 'מחיר קבוע לכל חודש' : 'אין תשלום בחיוב הזה';
+}
+
+const paymentRow = (payment) => `<li><button type="button" class="row" data-action="open" data-id="${payment.service.id}">
+    ${serviceVessel(payment.service)}<span class="row-main"><span class="row-name">${esc(payment.service.name)}</span>
+    <span class="row-sub ${payment.cost == null ? 'alert' : ''}">${paymentText(payment)}</span></span>${payment.cost ? money(Math.round(payment.cost * 100) / 100) : ''}<span class="chevron">${icons.forward}</span>
+  </button></li>`;
+
+const TOO_MUCH = 'השירותים גדולים מהחיוב. כדאי לבדוק את תאריכי התשלום ואת הסימון.';
+
 function breakdown(picture) {
-  const row = (label, value, detail, extra = '') => `<div class="fact ${extra}"><dt>${label}${detail ? `<small>${detail}</small>` : ''}</dt><dd>${value}</dd></div>`;
-  const names = (list) => list.map((x) => esc(x.service.name)).join(', ');
-  const paid = picture.outside.filter((x) => x.cost);
-  const idle = picture.outside.filter((x) => x.cost === 0);
-  const rest = [
-    paid.map((x) => `${esc(x.service.name)} ${money(x.cost)}`).join(', '),
-    picture.waiting.length && `חסר: ${names(picture.waiting)}`,
-    idle.length && `אין תשלום בחודש הזה: ${names(idle)}`,
-  ].filter(Boolean).join('<br>');
+  const { charged, inCards, rest, total, complete, month } = picture;
+  const row = (label, value, extra = '') => `<div class="fact ${extra}"><dt>${label}</dt><dd>${money(value)}</dd></div>`;
+  const inside = inCards ? row('שירותים', inCards, 'part') + (inCards <= charged ? row('קניות וכל השאר', charged - inCards, 'part') : '') : '';
   return `<h2 class="group-title">ממה זה מורכב</h2>
     <dl class="group facts breakdown">
-      ${row('חיובי הכרטיסים', money(picture.charged), picture.rows.filter((r) => r.charge).map((r) => `${esc(r.card.name)} ${money(r.charge.amount)}`).join(', '))}
-      ${row('שירותים שלא בכרטיס', money(picture.rest), rest)}
-      ${row(picture.complete ? 'סך הכול בפועל' : openLabel(picture.month), money(picture.total), '', 'sum')}
+      ${row('חיובי הכרטיסים', charged)}${inside}
+      ${row('שירותים שלא בכרטיס', rest)}
+      ${row(complete ? 'סך הכול בפועל' : openLabel(month), total, 'sum')}
     </dl>
-    <p class="footnote">כל תשלום נספר במלואו בחודש שבו שולם. מחיר קבוע לכל חודש נספר לבד, וביטוח לתקופה נספר בחודש שבו היא מתחילה.</p>`;
+    ${inCards > charged ? `<p class="footnote">${TOO_MUCH}</p>` : ''}`;
+}
+
+/** Every service that took money this month, by who paid for it. */
+function paymentList({ payers, inCards, rest, month }) {
+  if (!payers.length) return '';
+  const idle = payers.flatMap((p) => p.list).filter((x) => x.cost === 0).map((x) => esc(x.service.name));
+  const groups = payers.map(({ card, list, total }) => ({ card, total, shown: list.filter((x) => x.cost !== 0) })).filter((p) => p.shown.length);
+  return `<h2 class="group-title">השירותים ששולמו ב${monthTitle(month)}</h2>
+    ${groups.map(({ card, total, shown }) => `<ul class="group payer">
+      <li class="row sum"><span class="row-main">${card ? esc(card.name) : 'לא בכרטיס'}</span>${money(total)}</li>${shown.map(paymentRow).join('')}</ul>`).join('')}
+    <dl class="group facts breakdown"><div class="fact sum"><dt>סך השירותים</dt><dd>${money(inCards + rest)}</dd></div></dl>
+    <p class="footnote">${idle.length ? `בלי תשלום החודש: ${idle.join(', ')}. ` : ''}תשלום בכרטיס נספר בחיוב שבו ירד, ותשלום אחר בחודש שבו שולם.</p>`;
 }
 
 /** Totals of the months that were entered; pressing one shows it. */
@@ -542,7 +565,7 @@ function cardsScreen() {
   const data = store.getData();
   const { cards, services } = data;
   if (!cards.length) {
-    return screen('כרטיסים', `
+    return screen('הוצאות', `
       <p class="lead">מזינים פעם בחודש את החיוב של כל כרטיס, ורואים כמה החודש עלה באמת. בוחרים צבע לכרטיס הראשון.</p>
       <ul class="starters">${Object.entries(CARD_COLORS).map(([color, label]) => `
         <li><button type="button" data-action="new-card" data-color="${color}">${vessel(`card-${color}`)}<span>${label}</span></button></li>`).join('')}</ul>
@@ -554,7 +577,7 @@ function cardsScreen() {
   const note = c ? (c.state === 'same' ? `כמו ב${monthTitle(addMonths(month, -1))}` : `${deltaText(c)} מ${monthTitle(addMonths(month, -1))}`)
     : missingText(picture);
   const unmarked = services.filter((s) => !s.card).length;
-  return screen('כרטיסים', `
+  return screen('הוצאות', `
     <section aria-label="סיכום ${monthTitle(month)}">
       ${tank('total', offset(c), `
         <p class="tank-label">${picture.complete ? `סך הכול ב${monthTitle(month)}` : openLabel(month)}</p>
@@ -571,7 +594,8 @@ function cardsScreen() {
       <div class="actions"><button type="button" class="pill primary" data-action="assign">סימון השירותים</button></div>
     </section>` : picture.waiting.length ? waitingCard(picture) : ''}
     ${breakdown(picture)}
-    ${monthsChart(data, month)}`);
+    ${monthsChart(data, month)}
+    ${paymentList(picture)}`);
 }
 
 function chargeReminder({ card, month }) {
@@ -592,7 +616,7 @@ function cardView(card) {
   const { services } = store.getData();
   const selected = charges.find((c) => c.id === state.chargeId) ?? charges[0];
   const c = selected && compareCharge(card, selected);
-  const { list, total } = paidBy(card, services, selected ? dateOf(selected.month, today) : today);
+  const { list, total } = paidBy(card, services, selected?.month ?? chargeMonth(card, today), today);
   const previous = selected && monthTitle(addMonths(selected.month, -1));
   const fact = (label, value, detail = '') => `<div class="fact"><dt>${label}${detail ? `<small>${detail}</small>` : ''}</dt><dd>${value}</dd></div>`;
   const shown = charges.slice(0, CHART_BARS).reverse();
@@ -605,8 +629,7 @@ function cardView(card) {
     fact('תאריך החיוב', chargeDay(card, selected.month)),
     fact('תקופת החיוב', span(selected.month)),
     ...(list.length ? [
-      fact('תשלומים קבועים', money(total), `${list.length === 1 ? 'שירות אחד' : `${list.length} שירותים`}, בממוצע לחודש`),
-      // A yearly payment can be larger than one charge; then there is nothing to take apart.
+      fact('שירותים', money(total), total > selected.amount ? TOO_MUCH : ''),
       total <= selected.amount ? fact('קניות וכל השאר', sum(selected.amount - total)) : '',
     ] : []),
   ].join('');
@@ -628,10 +651,8 @@ function cardView(card) {
           name: monthYear.format(monthDate(x.month)), tag: Number(x.month.slice(5)), amount: x.amount, max,
         })).join('')}</div></div>` : ''}
       </section>
-      ${services.length ? `<h2 class="group-title">מה מחויב בכרטיס</h2>
-      <ul class="group">${list.map(({ service, cost }) => `<li><button type="button" class="row" data-action="open" data-id="${service.id}">
-          ${serviceVessel(service)}<span class="row-main"><span class="row-name">${esc(service.name)}</span></span>${cost == null ? '' : sum(cost)}<span class="chevron">${icons.forward}</span>
-        </button></li>`).join('')}
+      ${services.length ? `<h2 class="group-title">${selected ? `השירותים בחיוב ${monthTitle(selected.month)}` : 'מה מחויב בכרטיס'}</h2>
+      <ul class="group">${list.map(paymentRow).join('')}
         <li><button type="button" class="row link" data-action="assign">סימון השירותים</button></li></ul>` : ''}
       ${charges.length ? `<h2 class="group-title">כל החיובים</h2>
       <ul class="group">${charges.map((x) => `<li><button type="button" class="row bill" data-action="edit-charge" data-charge="${x.id}">
@@ -643,7 +664,7 @@ function cardView(card) {
 // ---------- rendering and navigation ----------
 
 const SCREENS = { services: servicesScreen, cards: cardsScreen, reminders: remindersScreen, settings: settingsScreen };
-const TABS = [['services', 'שירותים'], ['cards', 'כרטיסים'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
+const TABS = [['services', 'שירותים'], ['cards', 'הוצאות'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
 
 function paint(element, html) {
   const { scrollTop } = element;
@@ -864,6 +885,10 @@ const KIND_FORM = {
   term: { price: 'מחיר לכל התקופה', hint: '₪', contact: 'תזכורת לחידוש', end: 'עד תאריך' },
 };
 
+/** How many payments the price of a period is split into. A number from a backup that is not on the list is added to it. */
+const paymentOptions = (selected = 1) => options([...new Set([...Array(12).keys()].map((i) => i + 1).concat(18, 24, MAX_PAYMENTS, selected))]
+  .sort((a, b) => a - b).map((n) => [n, n === 1 ? 'תשלום אחד' : `${n} תשלומים`]), selected);
+
 /** New service, edit, or `renew`: the next period of a term, prefilled from where the current one ends. */
 function serviceForm({ service = null, category = null, withPlan = false, renew = false } = {}) {
   const cat = service?.category ?? category ?? 'electricity';
@@ -874,7 +899,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
   if (renew) {
     const startDate = addDays(plan.endDate, 1);
     const endDate = yearEnd(startDate);
-    plan = { startDate, endDate, contactDate: addDays(endDate, -DEFAULT_LEAD_DAYS), nextPrice: null };
+    plan = { startDate, endDate, contactDate: addDays(endDate, -DEFAULT_LEAD_DAYS), nextPrice: null, payments: plan.payments };
   }
   const limited = Boolean(plan) || withPlan;
   const { cards } = store.getData();
@@ -905,7 +930,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
     if (f.kind.value === 'usage') {
       note.textContent = 'את הסכום מזינים כשמגיעה חשבונית. היא מושווית לאותה עונה בשנה שעברה, ועד שיש כזו, לחשבונית הקודמת.';
     } else if (f.kind.value === 'fixed') {
-      note.textContent = needsDates(f.pay?.value, Number(f.cycle.value))
+      note.textContent = needsDates(Number(f.cycle.value))
         ? 'המחיר לחיוב אחד. מוסיפים חשבונית בכל תשלום, כדי שייספר בחודש שבו שולם.'
         : 'המחיר לחיוב אחד. מזינים אותו פעם אחת, וחשבונית מוסיפים רק כשהסכום השתנה.';
     } else {
@@ -939,6 +964,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
       <div class="fields">
         ${field('מחיר', amountInput('expected', expected))}
         <div data-for="usage fixed">${field('חיוב', `<select name="cycle">${options(Object.entries(CYCLES), service?.cycle ?? CATEGORIES[cat].cycle)}</select>`)}</div>
+        <div data-for="term">${field('מספר תשלומים', `<select name="payments">${paymentOptions(plan?.payments)}</select>`)}</div>
       </div>
       <p class="footnote" data-note aria-live="polite"></p>
       ${cards.length && !renew ? `<h2 class="group-title pay-title" id="pay-title">איך משלמים</h2>
@@ -1036,7 +1062,8 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
             setError(form, 'contactDate', isTerm ? 'צריך להיות לפני סיום התקופה' : 'צריך להיות לפני סיום החבילה');
             ok = false;
           }
-          nextPlan = { ...(isTerm && { startDate }), endDate, contactDate, nextPrice: next.value };
+          const payments = Number(f.payments.value);
+          nextPlan = { ...(isTerm && { startDate }), endDate, contactDate, nextPrice: next.value, ...(isTerm && payments > 1 && { payments }) };
         }
       }
       if (!ok) return false;
@@ -1187,7 +1214,7 @@ function billForm({ serviceId = null, bill = null, date = today } = {}) {
       if (!amount.ok || !isISODate(date) || late || badSpan) return false;
       const entry = {
         id: bill?.id ?? newId(), amount: amount.value, date,
-        ...(bill?.endDate && { endDate: bill.endDate }), ...months,
+        ...(bill?.endDate && { endDate: bill.endDate, ...(bill.payments && { payments: bill.payments }) }), ...months,
       };
       const target = f.service.value;
       const saved = save((d) => {

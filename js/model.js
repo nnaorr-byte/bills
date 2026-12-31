@@ -66,6 +66,8 @@ export const LAST_CARD_DAY = 28; // a day that every month has
 export const SOON_DAYS = 14;
 export const DEFAULT_LEAD_DAYS = 30;
 const MAX_AMOUNT = 1_000_000;
+/** In how many payments the price of a period can be split. One payment is not written down. */
+export const MAX_PAYMENTS = 36;
 
 // ---------- dates ----------
 
@@ -282,8 +284,8 @@ export function withOrder(data, today, order) {
 
 /** Closes the current period of a term into the history and opens the next one. */
 export function renewed(service, { price, plan }) {
-  const { startDate, endDate } = service.plan;
-  const past = service.expected == null ? [] : [{ id: newId(), amount: service.expected, date: startDate, endDate }];
+  const { startDate, endDate, payments } = service.plan;
+  const past = service.expected == null ? [] : [{ id: newId(), amount: service.expected, date: startDate, endDate, ...(payments && { payments }) }];
   return { ...service, expected: price, plan, bills: [...service.bills, ...past] };
 }
 
@@ -330,6 +332,8 @@ export function backupDue(data, { last, mark, since }, today) {
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const amountOrNull = (v) => (typeof v === 'number' && v >= 0 && v <= MAX_AMOUNT ? round2(v) : null);
 
+const split = (n) => Number.isInteger(n) && n > 1 && n <= MAX_PAYMENTS && { payments: n };
+
 /** Turns untrusted JSON into clean data. Throws when it is not a backup of this app. */
 export function normalizeData(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.services)) throw new Error('not a backup');
@@ -372,6 +376,7 @@ export function normalizeData(raw) {
         contactDate: isISODate(s.plan.contactDate)
           ? s.plan.contactDate
           : addDays(s.plan.endDate, -DEFAULT_LEAD_DAYS),
+        ...(kind === 'term' && split(s.plan.payments)),
       };
     }
     return {
@@ -390,7 +395,7 @@ export function normalizeData(raw) {
         .map((b) => ({
           id: uniqueId(b.id), amount: amountOrNull(b.amount), date: b.date,
           ...(isISODate(b.endDate) && b.endDate >= b.date
-            ? { endDate: b.endDate }
+            ? { endDate: b.endDate, ...split(b.payments) }
             : validSpan(b.from, b.to) && { from: b.from, to: b.to }),
         })),
       // Which card pays: its id, 'none' for no card, or nothing at all while the owner has not said.
