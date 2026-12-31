@@ -34,6 +34,8 @@ export const LIQUIDS = {
   gym: { hi: '#ff9d6b', lo: '#dc4a14', tank: ['#ffb088', '#fb8650'], ink: '#260a00', pace: 3.2 },
   vehicle: { hi: '#6fe3d2', lo: '#0a8c8c', tank: ['#7ee7d8', '#3cc2b6'], ink: '#00201e', pace: 4.8 },
   other: { hi: '#9fb0c4', lo: '#54687f', tank: ['#5b6f87', '#3c4d63'], ink: '#ffffff', pace: 5.4 },
+  invest: { hi: '#5ff0d0', lo: '#00806e', tank: ['#0a7f70', '#045a50'], ink: '#ffffff', pace: 5 },
+  income: { hi: '#86e0a2', lo: '#12884a', tank: ['#137a46', '#0a5a33'], ink: '#ffffff', pace: 5 },
   'card-blue': { hi: '#7db4ff', lo: '#1d5fe0', tank: ['#2467e2', '#0f45b4'], ink: '#ffffff', pace: 4.4 },
   'card-rose': { hi: '#ff9ab4', lo: '#d92b62', tank: ['#ffabc0', '#f97f9f'], ink: '#2b000d', pace: 5 },
   'card-gold': { hi: '#ffdf85', lo: '#c08a12', tank: ['#fbdc80', '#e2b347'], ink: '#221700', pace: 4.8 },
@@ -70,6 +72,7 @@ const SHAPES = {
   education: 'M35 15a12 12 0 0 1 12-11h6a12 12 0 0 1 12 11 28 28 0 0 1 22 27v41a12 12 0 0 1-12 12H25a12 12 0 0 1-12-12V42a28 28 0 0 1 22-27z',
   gym: 'M28 39l-5-17A14 14 0 0 1 37 4h26a14 14 0 0 1 14 18l-5 17a34 34 0 0 1 3 50 14 14 0 0 1-10 6H35a14 14 0 0 1-10-6 34 34 0 0 1 3-50zM42 33h16l4-13a3 3 0 0 0-3-4H41a3 3 0 0 0-3 4z',
   vehicle: 'M50 5a45 45 0 1 1 0 90 45 45 0 0 1 0-90zM22 42h56a29 29 0 0 0-56 0zM21 58a30 30 0 0 0 20 20V69a11 11 0 0 0-11-11zM59 78a30 30 0 0 0 20-20h-9a11 11 0 0 0-11 11z',
+  invest: 'M75 4h11a10 10 0 0 1 10 10v72a10 10 0 0 1-10 10H14A10 10 0 0 1 4 86V67a10 10 0 0 1 10-10h11a10 10 0 0 0 10-10v-6a10 10 0 0 1 10-10h10a10 10 0 0 0 10-10v-7A10 10 0 0 1 75 4z',
   other: 'M27 4h46a11 11 0 0 1 11 11v73c0 7-6 9-11 5l-6-5-8 6c-5 4-13 4-18 0l-8-6-6 5c-5 4-11 2-11-5V15A11 11 0 0 1 27 4z',
 };
 
@@ -92,6 +95,7 @@ const ETCHED = {
   alarm: '<circle cx="50" cy="62" r="6"/><path d="M50 68v11"/>',
   education: '<path d="M28 95V71a9 9 0 0 1 9-9h26a9 9 0 0 1 9 9v24M28 77h44M50 77v7M39 36h22"/>',
   gym: '<circle cx="50" cy="65" r="14"/>',
+  invest: '<path d="M18 84 42 64l14 10 26-32M65 41h18v18"/>',
   other: '<path d="M32 22h36M32 36h36M32 56h20"/>',
 };
 

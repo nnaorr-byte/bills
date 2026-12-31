@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION on every release so that phones pick up the new files.
-const VERSION = '2.11.0';
+const VERSION = '2.12.0';
 const CACHE = `fixed-bills-${VERSION}`;
 const ASSETS = [
   './',
@@ -12,6 +12,7 @@ const ASSETS = [
   'js/glass.js',
   'js/icons.js',
   'js/ics.js',
+  'js/income.js',
   'js/model.js',
   'js/motion.js',
   'js/sheet.js',

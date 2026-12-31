@@ -10,6 +10,8 @@ export const icons = {
   cards: line('<rect class="fill" x="2.8" y="5" width="18.4" height="14" rx="3.2"/><path d="M2.8 10h18.4M6.5 15h3.5"/>'),
   reminders: line('<path class="fill" d="M12 3.5a5.8 5.8 0 0 0-5.8 5.8v3.3L4.7 15.4a1.1 1.1 0 0 0 1 1.6h12.6a1.1 1.1 0 0 0 1-1.6l-1.5-2.8V9.3A5.8 5.8 0 0 0 12 3.5z"/><path d="M9.8 20h4.4"/>'),
   settings: line('<path d="M3.5 7.5h8M18.5 7.5h2M3.5 16.5h2M12.5 16.5h8"/><circle class="fill" cx="15" cy="7.5" r="3"/><circle class="fill" cx="9" cy="16.5" r="3"/>'),
+  show: line('<path d="M2.5 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle class="fill" cx="12" cy="12" r="3"/>'),
+  hide: line('<path d="M2.5 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><path d="M4.500 19.500 19.500 4.500"/>'),
   plus: line('<path d="M12 5v14M5 12h14" stroke-width="2.3"/>'),
   // In right-to-left layouts "back" points right and "forward" points left.
   back: line('<path d="m9 5 7 7-7 7" stroke-width="2.2"/>'),

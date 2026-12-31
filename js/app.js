@@ -1,12 +1,13 @@
 import {
-  CARD_COLORS, CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
+  CARD_COLORS, CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, EXTRA_TYPES, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
   LAST_CARD_DAY, MAX_PAYMENTS, isISODate, lateBills, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import {
-  averageMonth, chargeDate, chargeIn, chargeMonth, chargePeriod, chargedMonths, compareCharge, compareMonth, dueMonth, monthPicture, paidBy, shownMonth,
+  averageMonth, chargeDate, chargeIn, chargeMonth, chargePeriod, chargedMonths, compareCharge, compareMonth, dueMonth, monthPicture, openMonths, paidBy, shownMonth,
   sortedCharges, suggestChargeMonth,
 } from './cards.js';
+import { amountIn, incomeIn, leftByMonth, leftIn, regularIn, savedIn, withAmount } from './income.js';
 import * as store from './store.js';
 import { buildICS } from './ics.js';
 import { icons } from './icons.js';
@@ -22,7 +23,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.11.0'; // the same as in sw.js
+const VERSION = '2.12.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -31,7 +32,7 @@ const CHART_BARS = 8;
 const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
 
 let today = toISO(new Date());
-const state = { tab: 'services', serviceId: null, billId: null, cardId: null, chargeId: null, month: null };
+const state = { tab: 'services', serviceId: null, billId: null, cardId: null, chargeId: null, month: null, reveal: false };
 
 // ---------- formatting ----------
 
@@ -264,7 +265,7 @@ const needsBackup = () => backupDue(store.getData(), {
   since: localStorage.getItem(SINCE_KEY),
 }, today);
 
-const isEmpty = ({ services, cards } = store.getData()) => !services.length && !cards.length;
+const isEmpty = ({ services, cards, incomes, extras } = store.getData()) => ![services, cards, incomes, extras].some((list) => list.length);
 
 /** Remembers when the first service or card was added, for the first backup reminder. */
 function noteFirstUse() {
@@ -342,7 +343,7 @@ function settingsScreen() {
       <li><button type="button" class="row link" data-action="backup" ${empty ? 'disabled' : ''}>שמירת גיבוי לקובץ</button></li>
       <li><button type="button" class="row link" data-action="restore">שחזור מגיבוי</button></li>
     </ul>
-    <p class="footnote">הנתונים שמורים רק במכשיר הזה. ${isISODate(last) ? `גיבוי אחרון: ${fmtDate(last)}.` : 'עוד לא נשמר גיבוי.'}</p>
+    <p class="footnote">הנתונים שמורים רק במכשיר הזה. ${isISODate(last) ? `גיבוי אחרון: ${fmtDate(last)}.` : 'עוד לא נשמר גיבוי.'}${store.getData().incomes.length ? ' קובץ הגיבוי כולל גם את ההכנסות, בלי הסתרה.' : ''}</p>
     <ul class="group">
       <li><button type="button" class="row link destructive" data-action="erase" ${empty ? 'disabled' : ''}>מחיקת כל הנתונים</button></li>
     </ul>
@@ -533,15 +534,73 @@ const paymentRow = (payment) => `<li><button type="button" class="row" data-acti
 
 const TOO_MUCH = 'השירותים גדולים מהחיוב. כדאי לבדוק את תאריכי התשלום ואת הסימון.';
 
+// Income is private: its amounts, and whatever gives them away, are covered until the eye is pressed.
+const secret = (html) => (state.reveal ? html : '<span class="secret"><span aria-hidden="true">••••</span><span class="sr-only">מוסתר</span></span>');
+/** What is left, or what is missing when more went out than came in. */
+const leftText = (n) => `<span class="${n < 0 ? 'over' : ''}">${n < 0 ? '<span class="sr-only">מינוס </span>' : ''}${n < 0 ? `<bdi dir="ltr" class="num">−${plainMoney(-n)}</bdi>` : money(n)}</span>`;
+
+/** The top of the month: what came in, and what is left after everything that went out. */
+function incomeCard(data, picture) {
+  const { total } = incomeIn(data.incomes, picture.month);
+  if (!total) return '';
+  const left = leftIn(data.incomes, picture);
+  const fixed = summarize(data.services, today).total;
+  return `<section class="card income-card" aria-label="הכנסות מול הוצאות">
+    <button type="button" class="round" data-action="reveal" aria-pressed="${state.reveal}" aria-label="הצגת הסכומים">${state.reveal ? icons.hide : icons.show}</button>
+    <dl class="prices">
+      <div><dt>נכנס</dt><dd>${secret(money(total))}</dd></div>
+      <div><dt>${left == null ? 'נשאר' : 'נשאר לפי מה שהוזן'}</dt><dd>${left == null ? '—' : secret(leftText(left))}</dd></div>
+    </dl>
+    ${left == null ? '<p class="footnote">כמה נשאר יוצג כשכל הסכומים של החודש יוזנו.</p>' : ''}
+    ${fixed ? `<dl class="facts"><div class="fact"><dt>שירותים קבועים<small>הממוצע לחודש, מתוך ההכנסה</small></dt><dd>${secret(`<bdi dir="ltr" class="num">${Math.round((fixed / total) * 100)}%</bdi>`)}</dd></div></dl>` : ''}
+  </section>`;
+}
+
+function incomeList({ incomes }, month) {
+  const { list } = incomeIn(incomes, month);
+  // An income of other months only is still reachable from here.
+  const others = incomes.filter((x) => !list.some((y) => y.income === x)).map((income) => ({ income, amount: 0, regular: 0, only: true }));
+  const text = ({ amount, regular, only }) => (!amount ? 'לא נכנס בחודש הזה' : !only ? 'סכום רגיל' : regular ? 'סכום שונה בחודש הזה' : 'חד-פעמי');
+  return `<h2 class="group-title">הכנסות</h2>
+    <ul class="group">${[...list, ...others].map((x) => `<li><button type="button" class="row" data-action="edit-income" data-id="${x.income.id}">
+      <span class="row-main"><span class="row-name">${esc(x.income.name)}</span><span class="row-sub">${text(x)}</span></span>${x.amount ? secret(money(x.amount)) : ''}<span class="chevron">${icons.forward}</span>
+    </button></li>`).join('')}
+      <li><button type="button" class="row link" data-action="new-income">הוספת הכנסה</button></li>
+    </ul>
+    ${incomes.length ? '' : '<p class="footnote">מזינים משכורת פעם אחת, ורואים כמה נשאר בכל חודש. הסכומים מוסתרים עד שלוחצים על העין.</p>'}`;
+}
+
+function extraList({ once, extra, month }) {
+  return `<h2 class="group-title">הוצאות חד-פעמיות</h2>
+    <ul class="group">${once.length > 1 ? `<li class="row sum"><span class="row-main">ב${monthTitle(month)}</span>${money(extra)}</li>` : ''}${once.map((x) => `<li><button type="button" class="row" data-action="edit-extra" data-id="${x.id}">
+      <span class="row-main"><span class="row-name">${esc(x.note || EXTRA_TYPES[x.type])}</span><span class="row-sub">${x.note ? `${EXTRA_TYPES[x.type]}, ` : ''}${fmtDate(x.date)}</span></span>${money(x.amount)}<span class="chevron">${icons.forward}</span>
+    </button></li>`).join('')}
+      <li><button type="button" class="row link" data-action="new-extra">הוספת הוצאה</button></li>
+    </ul>
+    ${once.length ? '' : '<p class="footnote">מה שירד ישירות מהחשבון, כמו משיכת מזומן או ביט. קנייה בכרטיס כבר נמצאת בחיוב שלו.</p>'}`;
+}
+
+/** What was left in each full month, the newest first. */
+function leftList(data) {
+  const { months, average } = leftByMonth(data, today);
+  if (average == null) return '';
+  return `<h2 class="group-title">כמה נשאר בכל חודש</h2>
+    <dl class="group facts breakdown">${months.map(({ month, left }) => `<div class="fact"><dt>${monthYear.format(monthDate(month))}</dt><dd>${secret(leftText(left))}</dd></div>`).join('')}
+      <div class="fact sum"><dt>בממוצע לחודש</dt><dd>${secret(leftText(average))}</dd></div></dl>
+    <p class="footnote">לפי מה שהוזן. מזומן, ביט או העברה שלא נרשמו באפליקציה לא ירדו מהסכום.</p>`;
+}
+
 function breakdown(picture) {
-  const { charged, inCards, rest, total, complete, month } = picture;
+  const { charged, inCards, rest, extra, total, complete, month } = picture;
   const row = (label, value, extra = '') => `<div class="fact ${extra}"><dt>${label}</dt><dd>${money(value)}</dd></div>`;
+  const saved = savedIn(picture);
   const inside = inCards ? row('שירותים', inCards, 'part') + (inCards <= charged ? row('קניות וכל השאר', charged - inCards, 'part') : '') : '';
   return `<h2 class="group-title">ממה זה מורכב</h2>
     <dl class="group facts breakdown">
       ${row('חיובי הכרטיסים', charged)}${inside}
       ${row('שירותים שלא בכרטיס', rest)}
-      ${row(complete ? 'סך הכול בפועל' : openLabel(month), total, 'sum')}
+      ${extra ? row('הוצאות חד-פעמיות', extra) : ''}
+      ${row(complete ? 'סך הכול בפועל' : openLabel(month), total, 'sum')}${saved ? row('מתוכו לחיסכון והשקעה', saved, 'part') : ''}
     </dl>
     ${inCards > charged ? `<p class="footnote">${TOO_MUCH}</p>` : ''}`;
 }
@@ -560,7 +619,7 @@ function paymentList({ payers, inCards, rest, month }) {
 
 /** Totals of the months that were entered; pressing one shows it. */
 function monthsChart(data, shown) {
-  const months = chargedMonths(data.cards).slice(0, CHART_BARS).reverse();
+  const months = openMonths(data).slice(0, CHART_BARS).reverse();
   if (months.length < 2) return '';
   const pictures = months.map((month) => monthPicture(data, month, today));
   const average = averageMonth(data, today);
@@ -580,29 +639,35 @@ function monthsChart(data, shown) {
     ].filter(Boolean).join(' ')}</p>`;
 }
 
+function monthOnScreen() {
+  const data = store.getData();
+  return state.month && openMonths(data).includes(state.month) ? state.month : shownMonth(data.cards, today);
+}
+
 function cardsScreen() {
   const data = store.getData();
   const { cards, services } = data;
   if (!cards.length) {
-    return screen('הוצאות', `
+    return screen('החודש', `
       <p class="lead">מזינים פעם בחודש את החיוב של כל כרטיס, ורואים כמה החודש עלה באמת. בוחרים צבע לכרטיס הראשון.</p>
       <ul class="starters">${Object.entries(CARD_COLORS).map(([color, label]) => `
         <li><button type="button" data-action="new-card" data-color="${color}">${vessel(`card-${color}`)}<span>${label}</span></button></li>`).join('')}</ul>
       <p class="footnote starters-note">לא צריך מספר כרטיס. מספיק שם.</p>`);
   }
-  const month = state.month && chargedMonths(cards).includes(state.month) ? state.month : shownMonth(cards, today);
+  const month = monthOnScreen();
   const picture = monthPicture(data, month, today);
   const c = compareMonth(data, picture, today);
   const note = c ? (c.state === 'same' ? `כמו ב${monthTitle(addMonths(month, -1))}` : `${deltaText(c)} מ${monthTitle(addMonths(month, -1))}`)
     : missingText(picture);
   const unmarked = services.filter((s) => !s.card).length;
-  return screen('הוצאות', `
+  return screen('החודש', `
     <section aria-label="סיכום ${monthTitle(month)}">
       ${tank('total', offset(c), `
-        <p class="tank-label">${picture.complete ? `סך הכול ב${monthTitle(month)}` : openLabel(month)}</p>
+        <p class="tank-label">${picture.complete ? `${incomeIn(data.incomes, month).total ? 'יצא' : 'סך הכול'} ב${monthTitle(month)}` : openLabel(month)}</p>
         ${headline(picture.total)}
         <p class="tank-note">${note}</p>`)}
     </section>
+    ${incomeCard(data, picture)}
     <h2 class="sr-only">החיוב של כל כרטיס</h2>
     <ul class="shelf">${cards.map((card) => cardTile(card, month)).join('')}
       <li><button type="button" class="service new" data-action="new-card"><span class="vessel">${icons.plus}</span><span class="service-name">הוספת כרטיס</span></button></li>
@@ -612,8 +677,11 @@ function cardsScreen() {
       <p class="row-sub">כרגע הם נספרים כלא בכרטיס. שירות שמחויב בכרטיס נספר ככה פעמיים, עד שמסמנים אותו.</p>
       <div class="actions"><button type="button" class="pill primary" data-action="assign">סימון השירותים</button></div>
     </section>` : picture.waiting.length ? waitingCard(picture) : ''}
+    ${incomeList(data, month)}
+    ${extraList(picture)}
     ${breakdown(picture)}
     ${monthsChart(data, month)}
+    ${leftList(data)}
     ${paymentList(picture)}`);
 }
 
@@ -683,7 +751,7 @@ function cardView(card) {
 // ---------- rendering and navigation ----------
 
 const SCREENS = { services: servicesScreen, cards: cardsScreen, reminders: remindersScreen, settings: settingsScreen };
-const TABS = [['services', 'שירותים'], ['cards', 'הוצאות'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
+const TABS = [['services', 'שירותים'], ['cards', 'החודש'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
 
 function paint(element, html) {
   const { scrollTop } = element;
@@ -1403,6 +1471,147 @@ function chargeForm({ cardId = null, charge = null } = {}) {
   });
 }
 
+/** A new income, or another amount for one: for a single month, or from a month on. */
+function incomeForm({ income = null } = {}) {
+  const shown = monthOnScreen();
+  // A new regular income starts with the first month that was entered, so that the older months are right as well.
+  const first = chargedMonths(store.getData().cards).at(-1) ?? shown;
+  const thisMonth = today.slice(0, 7);
+  const months = [...new Set([...Array.from({ length: 28 }, (_, i) => addMonths(thisMonth, 2 - i)), shown, first])].sort().reverse();
+  const steps = income?.steps ?? [];
+  const known = (month) => (income ? amountIn(income, month) : '');
+  const start = !income ? first : known(shown) ? shown : steps.at(-1).month;
+  let monthTouched = Boolean(income);
+  let amountTouched = !income;
+
+  const preview = (form) => {
+    const f = form.elements;
+    const month = f.month.value;
+    const only = f.scope.value === 'only';
+    const name = monthTitle(month);
+    sizeAmount(form);
+    form.querySelector('.live').textContent = only ? `רק ב${name}` : `מ${name} והלאה`;
+    const regular = only ? regularIn({ steps }, month) : 0;
+    form.querySelector('[data-note]').innerHTML = regular ? `הסכום הרגיל נשאר ${money(regular)}. כדי לבטל שינוי של חודש, מזינים שוב את הסכום הרגיל.`
+      : only ? 'מתאים לבונוס, החזר מס או מתנה.'
+        : income ? 'החודשים שלפני כן לא ישתנו. אם ההכנסה הפסיקה, מזינים 0.' : 'הסכום נספר לבד בכל חודש, עד שמשנים אותו.';
+  };
+
+  openSheet({
+    title: income ? 'עדכון הכנסה' : 'הכנסה חדשה',
+    save: 'שמירת ההכנסה',
+    body: `
+      ${amountTank('income', known(start))}
+      <div class="fields">
+        ${field('שם', `<input name="name" maxlength="30" value="${esc(income?.name ?? 'משכורת')}" enterkeyhint="done" />`)}
+        ${field('חודש', `<select name="month">${options(months.map((m) => [m, monthYear.format(monthDate(m))]), start)}</select>`)}
+      </div>
+      <fieldset class="segments charge"><legend class="sr-only">לאילו חודשים</legend>${[['on', 'מהחודש והלאה'], ['only', 'רק בחודש הזה']].map(([key, label]) => `
+        <label><input type="radio" name="scope" value="${key}" ${key === (income ? 'only' : 'on') ? 'checked' : ''} /><span>${label}</span></label>`).join('')}</fieldset>
+      <p class="footnote" data-note aria-live="polite"></p>
+      <p class="footnote">מזינים נטו, לפי החודש שבו הכסף נכנס לבנק. משכורת נובמבר שנכנסה בדצמבר נספרת בדצמבר.</p>
+      ${income ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת ההכנסה</button></div>' : ''}`,
+    onReady(form) {
+      preview(form);
+      if (!income) form.elements.amount.focus({ preventScroll: true });
+    },
+    onInput(form, target) {
+      const f = form.elements;
+      if (target.name === 'amount') amountTouched = true;
+      if (target.name === 'month') monthTouched = true;
+      // A bonus most likely belongs to the month on the screen, a salary to all of them.
+      if (target.name === 'scope' && !monthTouched) f.month.value = target.value === 'only' ? shown : first;
+      if (target.name === 'month' && !amountTouched) f.amount.value = known(target.value);
+      preview(form);
+    },
+    async onClick(form, target, close) {
+      if (!target.closest('[data-delete]')) return;
+      const yes = await choose({
+        title: `למחוק את ${income.name}?`,
+        message: steps.every((s) => s.only) ? 'היא תרד מהסכום של החודש שבו נרשמה.'
+          : 'ההכנסה תימחק מכל החודשים, גם מהקודמים. אם היא רק הפסיקה, עדיף להזין 0 מהחודש והלאה.',
+        actions: [{ label: 'מחיקת ההכנסה', value: true, destructive: true }],
+      });
+      if (!yes || !save((d) => { d.incomes = d.incomes.filter((x) => x.id !== income.id); })) return;
+      close();
+      toast('ההכנסה נמחקה', () => save((d) => { d.incomes.push(income); }));
+    },
+    onSave(form) {
+      const f = form.elements;
+      const name = f.name.value.trim();
+      if (!name) setError(form, 'name', 'חסר שם');
+      const amount = readAmount(form, 'amount', { required: true });
+      if (!name || !amount.ok) return false;
+      const next = withAmount({ id: income?.id ?? newId(), steps, name }, { month: f.month.value, amount: amount.value, only: f.scope.value === 'only' });
+      if (!next.steps.length) {
+        setError(form, 'amount', income ? 'כדי להסיר, לוחצים על מחיקת ההכנסה' : 'מזינים סכום גדול מ-0');
+        return false;
+      }
+      const saved = save((d) => {
+        const at = d.incomes.findIndex((x) => x.id === next.id);
+        if (at < 0) d.incomes.push(next);
+        else d.incomes[at] = next;
+      });
+      if (saved) toast('ההכנסה נשמרה');
+      return saved;
+    },
+  });
+}
+
+/** Money that left the account once, outside the cards. */
+function extraForm({ extra = null } = {}) {
+  const first = chargedMonths(store.getData().cards).at(-1);
+  const preview = (form) => {
+    const f = form.elements;
+    sizeAmount(form);
+    form.querySelector('.live').textContent = isISODate(f.date.value) ? `נספר ב${monthTitle(f.date.value.slice(0, 7))}` : '';
+  };
+  openSheet({
+    title: extra ? 'עריכת הוצאה' : 'הוצאה חד-פעמית',
+    save: 'שמירת ההוצאה',
+    body: `
+      ${amountTank('other', extra?.amount)}
+      <fieldset class="segments charge"><legend class="sr-only">איך שולם</legend>${Object.entries(EXTRA_TYPES).map(([key, label]) => `
+        <label><input type="radio" name="type" value="${key}" ${key === (extra?.type ?? 'cash') ? 'checked' : ''} /><span>${label}</span></label>`).join('')}</fieldset>
+      <div class="fields">
+        ${field('מה זה היה', `<input name="note" maxlength="60" placeholder="לא חובה" value="${esc(extra?.note ?? '')}" enterkeyhint="done" />`)}
+        ${field('תאריך', `<input type="date" name="date" value="${extra?.date ?? (monthOnScreen() < today.slice(0, 7) ? '' : today)}" />`)}
+      </div>
+      <p class="footnote">רק מה שירד ישירות מהחשבון. קנייה בכרטיס כבר נמצאת בחיוב שלו, ורישום כאן יספור אותה פעמיים.</p>
+      ${extra ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת ההוצאה</button></div>' : ''}`,
+    onReady(form) {
+      preview(form);
+      if (!extra) form.elements.amount.focus({ preventScroll: true });
+    },
+    onInput: preview,
+    onClick(form, target, close) {
+      if (!target.closest('[data-delete]')) return;
+      if (!save((d) => { d.extras = d.extras.filter((x) => x.id !== extra.id); })) return;
+      close();
+      toast('ההוצאה נמחקה', () => save((d) => { d.extras.push(extra); }));
+    },
+    onSave(form) {
+      const f = form.elements;
+      const amount = readAmount(form, 'amount', { required: true });
+      if (amount.value === 0) setError(form, 'amount', 'מזינים סכום גדול מ-0');
+      const date = f.date.value;
+      const month = date.slice(0, 7);
+      // A month from before the first charge has no screen of its own, so the expense would never be seen.
+      const problem = !isISODate(date) ? 'חסר תאריך' : date > today ? 'התאריך עוד לא הגיע'
+        : first && month < first ? `החודש הראשון שהוזן הוא ${monthYear.format(monthDate(first))}` : null;
+      if (problem) setError(form, 'date', problem);
+      if (!amount.value || problem) return false;
+      const entry = { id: extra?.id ?? newId(), type: f.type.value, note: f.note.value, amount: amount.value, date };
+      const before = state.month;
+      state.month = month;
+      const saved = save((d) => { d.extras = [...d.extras.filter((x) => x.id !== entry.id), entry]; });
+      if (saved) toast(`ההוצאה נשמרה ב${monthTitle(month)}`);
+      else state.month = before;
+      return saved;
+    },
+  });
+}
+
 /** One sheet for all services. What was not marked yet starts as "not by card", so only the exceptions need a touch. */
 function assignForm() {
   const data = store.getData();
@@ -1491,7 +1700,7 @@ function restore() {
       return;
     }
     const now = store.getData();
-    const contents = ({ services, cards }) => `${services.length} שירותים${cards.length > 1 ? ` ו-${cards.length} כרטיסים` : cards.length ? ' וכרטיס אחד' : ''}`;
+    const contents = ({ services, cards, incomes, extras }) => `${services.length} שירותים${cards.length > 1 ? ` ו-${cards.length} כרטיסים` : cards.length ? ' וכרטיס אחד' : ''}${incomes.length ? ', עם הכנסות' : ''}${extras.length ? `, ${extras.length === 1 ? 'והוצאה חד-פעמית אחת' : `ו-${extras.length} הוצאות חד-פעמיות`}` : ''}`;
     const yes = await choose({
       title: 'לשחזר מהגיבוי?',
       message: `בגיבוי ${contents(incoming)}.${isEmpty(now) ? '' : ` הם יחליפו את מה שבמכשיר: ${contents(now)}.`}`,
@@ -1509,7 +1718,7 @@ function restore() {
 async function erase() {
   const yes = await choose({
     title: 'למחוק את כל הנתונים?',
-    message: 'כל השירותים, החשבוניות והכרטיסים יימחקו מהמכשיר. אפשר לשחזר רק מקובץ גיבוי.',
+    message: 'כל השירותים, החשבוניות, הכרטיסים, ההכנסות וההוצאות החד-פעמיות יימחקו מהמכשיר. אפשר לשחזר רק מקובץ גיבוי.',
     actions: [{ label: 'מחיקת הכול', value: true, destructive: true }],
   });
   if (yes && save(() => ({ services: [] }))) toast('הנתונים נמחקו');
@@ -1559,6 +1768,15 @@ const actions = {
     rootScreen.querySelector(`.column[data-month="${d.month}"]`)?.focus({ preventScroll: true });
   },
   assign: assignForm,
+  'new-income': () => incomeForm(),
+  'new-extra': () => extraForm(),
+  'edit-extra': (d) => extraForm({ extra: store.getData().extras.find((x) => x.id === d.id) }),
+  'edit-income': (d) => incomeForm({ income: store.getIncome(d.id) }),
+  reveal: () => {
+    state.reveal = !state.reveal;
+    render();
+    rootScreen.querySelector('[data-action="reveal"]')?.focus({ preventScroll: true });
+  },
   'accept-price': (d) => {
     const saved = save((data) => {
       const s = data.services.find((x) => x.id === d.id);
@@ -1594,6 +1812,11 @@ enableArranging(rootScreen, {
 
 document.addEventListener('visibilitychange', () => {
   const now = toISO(new Date());
+  // Whoever picks up the phone next does not see the income.
+  if (document.hidden && state.reveal) {
+    state.reveal = false;
+    render();
+  }
   if (!document.hidden && now !== today) {
     today = now;
     render();

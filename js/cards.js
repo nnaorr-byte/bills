@@ -105,10 +105,10 @@ export function paidBy(card, services, month, today) {
 }
 
 /**
- * The money that went out in one month: the charges of the cards, and what was paid for services that no card pays for.
- * It is complete only when every card has its charge and no payment is waiting.
+ * The money that went out in one month: the charges of the cards, and what was paid for services that no card pays for,
+ * and one-time expenses from the account. It is complete only when every card has its charge and no payment is waiting.
  */
-export function monthPicture({ cards, services }, month, today) {
+export function monthPicture({ cards, services, extras = [] }, month, today) {
   const rows = cards
     .filter((card) => {
       const first = sortedCharges(card).at(-1)?.month;
@@ -123,9 +123,11 @@ export function monthPicture({ cards, services }, month, today) {
   const missing = rows.filter((r) => !r.charge);
   const charged = sumOf(rows.map((r) => r.charge?.amount ?? 0));
   const rest = sumOf(outside.map((x) => x.cost ?? 0));
+  const once = extras.filter((x) => x.date.slice(0, 7) === month).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const extra = sumOf(once.map((x) => x.amount));
   const inCards = sumOf(inside.map((x) => x.total));
   return {
-    month, rows, missing, waiting, charged, inCards, rest, total: charged + rest,
+    month, rows, missing, waiting, charged, inCards, rest, once, extra, total: charged + rest + extra,
     payers: [{ card: null, list: outside, total: rest }, ...inside].filter((p) => p.list.length),
     complete: rows.length > 0 && !missing.length && !waiting.length,
   };
@@ -141,6 +143,12 @@ export function compareMonth(data, picture, today) {
 
 /** Months in which any card was charged, newest first. */
 export const chargedMonths = (cards) => [...new Set(cards.flatMap((card) => card.charges.map((c) => c.month)))].sort().reverse();
+
+/** Months that can be looked at, newest first: the charged ones, and any later one that already has a one-time expense. */
+export function openMonths({ cards, extras = [] }) {
+  const charged = chargedMonths(cards);
+  return [...new Set([...charged, ...extras.map((x) => x.date.slice(0, 7)).filter((month) => month > charged.at(-1))])].sort().reverse();
+}
 
 /** The average of the last complete months, a year at most; null until there are two. */
 export function averageMonth(data, today) {

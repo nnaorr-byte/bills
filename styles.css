@@ -388,6 +388,13 @@ h1 {
 .card { overflow: hidden; padding-bottom: 1rem; border-radius: 1.75rem; background: var(--surface); }
 .backup-card, .ask-card { margin-top: 1rem; padding: 1rem 0; }
 .ask-card { margin-top: 1.75rem; }
+.income-card { position: relative; margin-top: 1.75rem; padding: 0.5rem 0 0.75rem; }
+.income-card .round { position: absolute; top: 0.25rem; inset-inline-end: 0.25rem; margin: 0; }
+.income-card .round:focus-visible { outline-offset: -3px; }
+.income-card .prices { padding-inline-end: 3.25rem; }
+.income-card .prices + .footnote { margin: 0 1rem 0.25rem; }
+.income-card .facts { margin-inline: 1rem; padding: 0; border-top: 0.5px solid var(--line); }
+.secret { color: var(--ink-2); letter-spacing: 0.08em; }
 .backup-card > :not(.actions), .ask-card > :not(.actions) { margin-inline: 1rem; }
 .bill-card { margin-top: 1.75rem; padding: 0.75rem 1rem 1rem; }
 .hint { margin-top: 0.25rem; color: var(--ink-2); text-align: center; }

@@ -24,6 +24,7 @@ export const CATEGORIES = {
   life: { label: 'ביטוח חיים', short: 'חיים', cycle: 1, kind: 'fixed' },
   travel: { label: 'ביטוח נסיעות', short: 'נסיעות', cycle: 1, kind: 'term' },
   insurance: { label: 'ביטוח', short: 'אחר', cycle: 1, kind: 'term' },
+  invest: { label: 'קופת גמל והשקעה', short: 'גמל והשקעה', cycle: 1, kind: 'fixed' },
   education: { label: 'חינוך וחוגים', cycle: 1, kind: 'fixed' },
   gym: { label: 'חדר כושר', cycle: 1, kind: 'fixed' },
   vehicle: { label: 'רכב', cycle: 1, kind: 'fixed' },
@@ -35,7 +36,7 @@ export const GROUPS = {
   house: { label: 'בית', categories: ['electricity', 'water', 'gas', 'arnona', 'building', 'rent', 'loan', 'alarm'] },
   media: { label: 'תקשורת', categories: ['internet', 'bundle', 'tv', 'mobile', 'streaming', 'cloud', 'subscription'] },
   insurance: { label: 'ביטוח', categories: ['car', 'home', 'health', 'illness', 'life', 'travel', 'insurance'] },
-  more: { label: 'עוד', categories: ['education', 'gym', 'vehicle', 'other'] },
+  more: { label: 'עוד', categories: ['invest', 'education', 'gym', 'vehicle', 'other'] },
 };
 export const groupOf = (category) => Object.keys(GROUPS).find((g) => GROUPS[g].categories.includes(category));
 
@@ -62,6 +63,9 @@ export const CYCLES = { 1: 'כל חודש', 2: 'כל חודשיים', 3: 'כל �
 /** A card is known by its name and colour only. Its number is never asked for. */
 export const CARD_COLORS = { blue: 'כחול', rose: 'ורוד', gold: 'זהב', green: 'ירוק', violet: 'סגול', black: 'שחור' };
 export const LAST_CARD_DAY = 28; // a day that every month has
+
+/** How a one-time expense left the account. By card it is already inside the charge. */
+export const EXTRA_TYPES = { cash: 'מזומן', bit: 'ביט', transfer: 'העברה', check: 'צ׳ק', other: 'אחר' };
 
 export const SOON_DAYS = 14;
 const LATE_DAYS = 7; // a bill rarely comes on the same day every time
@@ -338,16 +342,17 @@ const BACKUP_DAYS = 30; // between backups, once something changed
 const FIRST_BACKUP_DAYS = 7; // from the first service, when nothing was ever saved
 
 /** A short mark of the content. The order of the services is left out: moving one is no reason for a backup. */
-export function fingerprint({ services, cards = [] }) {
+export function fingerprint({ services, cards = [], incomes = [], extras = [] }) {
   let hash = 5381;
-  const content = JSON.stringify([...services].sort((a, b) => (a.id < b.id ? -1 : 1))) + (cards.length ? JSON.stringify(cards) : '');
+  const content = JSON.stringify([...services].sort((a, b) => (a.id < b.id ? -1 : 1))) 
+    + (cards.length ? JSON.stringify(cards) : '') + (incomes.length ? JSON.stringify(incomes) : '') + (extras.length ? JSON.stringify(extras) : '');
   for (const char of content) hash = (Math.imul(hash, 33) ^ char.codePointAt(0)) >>> 0;
   return hash.toString(36);
 }
 
 /** last: date of the last backup. mark: its fingerprint. since: the day the first service or card was added. */
 export function backupDue(data, { last, mark, since }, today) {
-  if (!data.services.length && !data.cards?.length) return false;
+  if (!data.services.length && !data.cards?.length && !data.incomes?.length && !data.extras?.length) return false;
   if (!isISODate(last)) return isISODate(since) && daysBetween(since, today) >= FIRST_BACKUP_DAYS;
   return daysBetween(last, today) >= BACKUP_DAYS && fingerprint(data) !== mark;
 }
@@ -431,9 +436,25 @@ export function normalizeData(raw) {
       ...(payers.has(s.card) && { card: s.card }),
     };
   });
+  const incomes = (Array.isArray(raw.incomes) ? raw.incomes : []).filter((x) => x && typeof x === 'object').map((x) => {
+    const taken = new Set();
+    return {
+      id: uniqueId(x.id),
+      name: text(x.name, 30) || 'הכנסה',
+      // One regular amount and one exception for a month at most.
+      steps: (Array.isArray(x.steps) ? x.steps : [])
+        .filter((s) => s && isMonth(s.month) && amountOrNull(s.amount) != null)
+        .map((s) => ({ month: s.month, amount: amountOrNull(s.amount), ...(s.only === true && { only: true }) }))
+        .filter((s) => !taken.has(s.month + Boolean(s.only)) && taken.add(s.month + Boolean(s.only)))
+        .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0)),
+    };
+  }).filter((x) => x.steps.length);
+  const extras = (Array.isArray(raw.extras) ? raw.extras : [])
+    .filter((x) => x && amountOrNull(x.amount) && isISODate(x.date))
+    .map((x) => ({ id: uniqueId(x.id), type: Object.hasOwn(EXTRA_TYPES, x.type) ? x.type : 'other', note: text(x.note, 60), amount: amountOrNull(x.amount), date: x.date }));
   // `arranged` remembers that the list holds an order made by hand, also while it is shown by cost.
   const own = raw.order === 'own';
-  return { version: 2, order: own ? 'own' : 'cost', arranged: own || raw.arranged === true, cards, services };
+  return { version: 2, order: own ? 'own' : 'cost', arranged: own || raw.arranged === true, cards, services, incomes, extras };
 }
 
 // randomUUID needs a secure context; the fallback covers testing over plain HTTP on a LAN.
