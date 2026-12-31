@@ -4,7 +4,7 @@ import {
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
 import {
-  chargeDate, chargeIn, chargePeriod, chargedMonths, compareCharge, compareMonth, dateOf, dueMonth, monthPicture, paidBy, shownMonth,
+  averageMonth, chargeDate, chargeIn, chargePeriod, chargedMonths, compareCharge, compareMonth, dateOf, dueMonth, monthPicture, paidBy, shownMonth,
   sortedCharges, suggestChargeMonth,
 } from './cards.js';
 import * as store from './store.js';
@@ -22,7 +22,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.8.0'; // the same as in sw.js
+const VERSION = '2.9.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -330,8 +330,8 @@ function settingsScreen() {
 }
 
 /** One column of a chart. base: what the amount went over, painted red from there up. */
-const tube = ({ attributes, on, name, tag, amount, base = null, max }) => `
-  <button type="button" class="column" ${attributes} aria-pressed="${on}" aria-label="${name}, ${plainMoney(amount)}">
+const tube = ({ attributes, on, name, tag, amount, base = null, max, partial = false }) => `
+  <button type="button" class="column ${partial ? 'partial' : ''}" ${attributes} aria-pressed="${on}" aria-label="${name}, ${plainMoney(amount)}">
     <span class="column-area"><span class="tube"><i style="--h:${(amount / max).toFixed(4)}"></i>${base == null ? ''
       : `<b style="--from:${(base / max).toFixed(4)};--h:${(amount / max).toFixed(4)}"></b>`}</span></span>
     <span class="column-label">${tag}</span>
@@ -387,6 +387,9 @@ function billHero(service, bill) {
   };
 }
 
+/** Paid once in a few months and not by card: the date of every payment decides which month it belongs to. */
+const needsDates = (card, cycle) => cycle > 1 && store.getData().cards.length > 0 && !store.getCard(card);
+
 function priceHero(service, now) {
   const { amount, months, main } = now;
   if (service.kind === 'term') {
@@ -399,7 +402,8 @@ function priceHero(service, now) {
   if (service.kind === 'fixed') {
     return {
       percent: offset(main), label: 'מחיר קבוע', amount, note: amount == null ? '' : CYCLES[service.cycle],
-      lines: [], hint: 'אין צורך להזין כל חיוב. מוסיפים חשבונית רק כשהסכום השתנה.', add: true,
+      lines: [], add: true, hint: needsDates(service.card, service.cycle)
+        ? 'מזינים כל תשלום עם התאריך שלו, כדי שייספר בחודש הנכון.' : 'אין צורך להזין כל חיוב. מוסיפים חשבונית רק כשהסכום השתנה.',
     };
   }
   return {
@@ -469,26 +473,47 @@ function cardTile(card, month) {
 }
 
 /** What stands between this month and its final amount. A charge that is late comes before one that is still to come. */
-function missingText({ missing, month }) {
+function missingText({ missing, waiting, month }) {
   const late = missing.filter((r) => r.due);
-  const [first] = late.length ? late : missing;
-  if (late.length > 1) return `חסרים ${late.length} חיובים`;
-  return late.length ? `חסר החיוב של ${esc(first.card.name)}` : `החיוב של ${esc(first.card.name)} ב-${chargeDay(first.card, month)}`;
+  const count = late.length + waiting.length;
+  if (count > 1) return `חסרים ${count} סכומים`;
+  if (late.length) return `חסר החיוב של ${esc(late[0].card.name)}`;
+  if (waiting.length) return `חסר התשלום של ${esc(waiting[0].service.name)}`;
+  return missing.length ? `החיוב של ${esc(missing[0].card.name)} ב-${chargeDay(missing[0].card, month)}` : '';
+}
+
+/** A month with something missing: this month is still open, an older one is only partial. */
+const openLabel = (month) => `${monthTitle(month)}, ${month >= today.slice(0, 7) ? 'עד עכשיו' : 'חלקי'}`;
+
+/** Payments that no card makes, and that were not entered for the month on the screen. */
+function waitingCard({ waiting, month }) {
+  const [first] = waiting;
+  const pills = waiting.map(({ service }) => `<button type="button" class="pill" data-id="${service.id}" ${service.kind === 'term'
+    ? 'data-action="open"' : `data-action="new-bill" data-month="${month}"`}>${esc(service.name)}</button>`).join('');
+  return `<section class="card ask-card">
+    <h2 class="row-name">${waiting.length === 1 ? `חסר התשלום של ${esc(first.service.name)}` : `חסרים ${waiting.length} תשלומים`}</h2>
+    <p class="row-sub">לא הוזן תשלום שמתאים ל${monthTitle(month)}. מזינים את הסכום ואת תאריך התשלום, והוא נספר בחודש שבו שולם.</p>
+    <div class="actions">${pills}</div>
+  </section>`;
 }
 
 function breakdown(picture) {
   const row = (label, value, detail, extra = '') => `<div class="fact ${extra}"><dt>${label}${detail ? `<small>${detail}</small>` : ''}</dt><dd>${value}</dd></div>`;
-  const names = (list, name) => list.map((x) => esc(name(x))).join(', ');
-  const priced = picture.outside.filter((x) => x.cost != null);
-  const unknown = picture.outside.filter((x) => x.cost == null);
-  const rest = [names(priced, (x) => x.service.name), unknown.length && `עוד בלי סכום: ${names(unknown, (x) => x.service.name)}`].filter(Boolean).join('. ');
+  const names = (list) => list.map((x) => esc(x.service.name)).join(', ');
+  const paid = picture.outside.filter((x) => x.cost);
+  const idle = picture.outside.filter((x) => x.cost === 0);
+  const rest = [
+    paid.map((x) => `${esc(x.service.name)} ${money(x.cost)}`).join(', '),
+    picture.waiting.length && `חסר: ${names(picture.waiting)}`,
+    idle.length && `אין תשלום בחודש הזה: ${names(idle)}`,
+  ].filter(Boolean).join('<br>');
   return `<h2 class="group-title">ממה זה מורכב</h2>
     <dl class="group facts breakdown">
-      ${row('חיובי הכרטיסים', money(picture.charged), names(picture.rows.filter((r) => r.charge), (r) => r.card.name))}
+      ${row('חיובי הכרטיסים', money(picture.charged), picture.rows.filter((r) => r.charge).map((r) => `${esc(r.card.name)} ${money(r.charge.amount)}`).join(', '))}
       ${row('שירותים שלא בכרטיס', money(picture.rest), rest)}
-      ${row(picture.complete ? 'סך הכול' : 'עד עכשיו', money(picture.total), '', 'sum')}
+      ${row(picture.complete ? 'סך הכול בפועל' : openLabel(picture.month), money(picture.total), '', 'sum')}
     </dl>
-    <p class="footnote">שירות שלא בכרטיס נספר לפי הסכום שלו לחודש, כך שחשבון לכמה חודשים לא מקפיץ חודש אחד.</p>`;
+    <p class="footnote">כל תשלום נספר במלואו בחודש שבו שולם. מחיר קבוע לכל חודש נספר לבד, וביטוח לתקופה נספר בחודש שבו היא מתחילה.</p>`;
 }
 
 /** Totals of the months that were entered; pressing one shows it. */
@@ -496,13 +521,21 @@ function monthsChart(data, shown) {
   const months = chargedMonths(data.cards).slice(0, CHART_BARS).reverse();
   if (months.length < 2) return '';
   const pictures = months.map((month) => monthPicture(data, month, today));
-  const max = Math.max(...pictures.map((p) => p.total)) || 1;
+  const average = averageMonth(data, today);
+  const max = Math.max(...pictures.map((p) => p.total), average?.amount ?? 0) || 1;
   const { hi, lo } = LIQUIDS.total;
   return `<h2 class="group-title">לפי חודשים</h2>
-    <div class="chart" style="--hi:${hi};--lo:${lo}" role="group" aria-label="סך הכול בכל חודש, מהישן לחדש"><div class="plot">${pictures.map((p) => tube({
+    <div class="chart" style="--hi:${hi};--lo:${lo}" role="group" aria-label="סך הכול בכל חודש, מהישן לחדש"><div class="plot">
+      ${average ? `<span class="baseline" style="--at:${(average.amount / max).toFixed(4)}"></span>` : ''}${pictures.map((p) => tube({
       attributes: `data-action="select-month" data-month="${p.month}"`, on: p.month === shown,
-      name: monthYear.format(monthDate(p.month)), tag: Number(p.month.slice(5)), amount: p.total, max,
-    })).join('')}</div></div>`;
+      name: `${monthYear.format(monthDate(p.month))}${p.complete ? '' : ', חלקי'}`, tag: Number(p.month.slice(5)), amount: p.total, max, partial: !p.complete,
+    })).join('')}</div>
+      ${average ? `<p class="chart-key"><i></i><span>בממוצע לחודש ${money(average.amount)}, לפי ${average.months} חודשים מלאים</span></p>` : ''}
+    </div>
+    <p class="footnote chart-note">${[
+      average ? 'הממוצע כולל את החודשים המלאים מתוך 12 האחרונים שהוזנו.' : 'ממוצע יופיע כשיהיו שני חודשים מלאים.',
+      pictures.some((p) => !p.complete) && 'עמודה בהירה היא חודש שחסר בו סכום.',
+    ].filter(Boolean).join(' ')}</p>`;
 }
 
 function cardsScreen() {
@@ -519,12 +552,12 @@ function cardsScreen() {
   const picture = monthPicture(data, month, today);
   const c = compareMonth(data, picture, today);
   const note = c ? (c.state === 'same' ? `כמו ב${monthTitle(addMonths(month, -1))}` : `${deltaText(c)} מ${monthTitle(addMonths(month, -1))}`)
-    : picture.missing.length ? missingText(picture) : '';
+    : missingText(picture);
   const unmarked = services.filter((s) => !s.card).length;
   return screen('כרטיסים', `
     <section aria-label="סיכום ${monthTitle(month)}">
       ${tank('total', offset(c), `
-        <p class="tank-label">${picture.complete ? `סך הכול ב${monthTitle(month)}` : `${monthTitle(month)}, עד עכשיו`}</p>
+        <p class="tank-label">${picture.complete ? `סך הכול ב${monthTitle(month)}` : openLabel(month)}</p>
         ${headline(picture.total)}
         <p class="tank-note">${note}</p>`)}
     </section>
@@ -536,7 +569,7 @@ function cardsScreen() {
       <h2 class="row-name">${unmarked === 1 ? 'שירות אחד עוד לא סומן' : `${unmarked} שירותים עוד לא סומנו`}</h2>
       <p class="row-sub">כרגע הם נספרים כלא בכרטיס. שירות שמחויב בכרטיס נספר ככה פעמיים, עד שמסמנים אותו.</p>
       <div class="actions"><button type="button" class="pill primary" data-action="assign">סימון השירותים</button></div>
-    </section>` : ''}
+    </section>` : picture.waiting.length ? waitingCard(picture) : ''}
     ${breakdown(picture)}
     ${monthsChart(data, month)}`);
 }
@@ -872,7 +905,9 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
     if (f.kind.value === 'usage') {
       note.textContent = 'את הסכום מזינים כשמגיעה חשבונית. היא מושווית לאותה עונה בשנה שעברה, ועד שיש כזו, לחשבונית הקודמת.';
     } else if (f.kind.value === 'fixed') {
-      note.textContent = 'המחיר לחיוב אחד. מזינים אותו פעם אחת, וחשבונית מוסיפים רק כשהסכום השתנה.';
+      note.textContent = needsDates(f.pay?.value, Number(f.cycle.value))
+        ? 'המחיר לחיוב אחד. מוסיפים חשבונית בכל תשלום, כדי שייספר בחודש שבו שולם.'
+        : 'המחיר לחיוב אחד. מזינים אותו פעם אחת, וחשבונית מוסיפים רק כשהסכום השתנה.';
     } else {
       const amount = parseAmount(f.expected.value);
       const [from, to] = [f.startDate.value, f.endDate.value];
@@ -1046,7 +1081,7 @@ function sizeAmount(form) {
   form.querySelector('.amount-box').className = `amount-box ${typed > 7 ? 'longer' : typed > 5 ? 'long' : ''}`;
 }
 
-function billForm({ serviceId = null, bill = null } = {}) {
+function billForm({ serviceId = null, bill = null, date = today } = {}) {
   const services = arranged(store.getData(), today).filter((s) => bill || s.kind !== 'term');
   const chosen = services.find((s) => s.id === serviceId) ?? services[0];
   let fromTouched = Boolean(bill);
@@ -1106,7 +1141,7 @@ function billForm({ serviceId = null, bill = null } = {}) {
       ${amountTank(chosen.category, bill?.amount)}
       <div class="fields">
         ${field('שירות', `<select name="service" ${bill ? 'disabled' : ''}>${options(services.map((s) => [s.id, s.name]), chosen.id)}</select>`)}
-        ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך תשלום', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
+        ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך תשלום', `<input type="date" name="date" value="${bill?.date ?? date}" />`)}
       </div>
       <div class="fields" data-months>
         ${field('מחודש', `<select name="from">${monthOptions(bill?.from)}</select>`)}
@@ -1449,7 +1484,8 @@ const actions = {
   'new-service': (d) => serviceForm({ category: d.category }),
   'edit-service': (d) => serviceForm({ service: store.getService(d.id) }),
   'add-plan': (d) => serviceForm({ service: store.getService(d.id), withPlan: true }),
-  'new-bill': () => billForm({ serviceId: state.serviceId }),
+  // For an older month the date is left empty, so that today is not saved by mistake.
+  'new-bill': (d) => billForm({ serviceId: d.id ?? state.serviceId, date: d.month && d.month < today.slice(0, 7) ? '' : today }),
   'edit-bill': (d) => billForm({
     serviceId: state.serviceId,
     bill: store.getService(state.serviceId).bills.find((b) => b.id === d.bill),

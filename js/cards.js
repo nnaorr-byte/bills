@@ -1,7 +1,7 @@
 // Credit cards: one charge a month, and what a whole month really cost.
 // A service that is paid by card is already inside the charge of that card, so it is never counted twice.
 // Pure logic, like model.js. Months are 'YYYY-MM'; the month of a charge is the month it is billed in.
-import { addDays, addMonths, compare, monthsIn, pastPeriods, standing } from './model.js';
+import { addDays, addMonths, billMonths, compare, monthSpan, monthsIn, pastPeriods, standing } from './model.js';
 
 export const chargeDate = (card, month) => `${month}-${String(card.day).padStart(2, '0')}`;
 
@@ -68,6 +68,26 @@ export function dateOf(month, today) {
   return end < today ? end : today;
 }
 
+/**
+ * What was really paid for a service in a month, in full, by the date of payment.
+ * 0: nothing was due. null: a payment is probably due, but none was entered.
+ */
+export function paidIn(service, month, today) {
+  const { kind, plan, cycle, bills } = service;
+  // A term is paid when it starts; its past periods are kept as bills with that same date.
+  const payments = [...bills, ...(kind === 'term' ? [{ date: plan.startDate, amount: service.expected }] : [])]
+    .filter((p) => p.date.slice(0, 7) === month);
+  if (payments.length) return payments.some((p) => p.amount == null) ? null : payments.reduce((sum, p) => sum + p.amount, 0);
+  if (kind === 'term') return 0;
+  // An agreed price for every month needs no bill.
+  if (kind === 'fixed' && cycle === 1) return monthlyCost(service, dateOf(month, today));
+  const covered = bills.some((b) => {
+    const gap = monthSpan(b.date.slice(0, 7), month) - 1;
+    return gap >= 0 ? gap < billMonths(service, b) : -gap < cycle;
+  });
+  return covered ? 0 : null;
+}
+
 /** The services one card pays for, from the most expensive down. */
 export function paidBy(card, services, date) {
   const list = services.filter((s) => s.card === card.id)
@@ -77,8 +97,8 @@ export function paidBy(card, services, date) {
 }
 
 /**
- * Everything one month cost: the charges of the cards, and the monthly share of what no card pays for.
- * It is complete only when every card of that month has its charge.
+ * The money that went out in one month: the charges of the cards, and what was paid for services that no card pays for.
+ * It is complete only when every card has its charge and no payment is waiting.
  */
 export function monthPicture({ cards, services }, month, today) {
   const rows = cards
@@ -88,11 +108,15 @@ export function monthPicture({ cards, services }, month, today) {
     })
     .map((card) => ({ card, charge: chargeIn(card, month), due: chargeDate(card, month) <= today }));
   const outside = services.filter((s) => !s.card || s.card === 'none')
-    .map((service) => ({ service, cost: monthlyCost(service, dateOf(month, today)) }));
+    .map((service) => ({ service, cost: paidIn(service, month, today) }));
+  const waiting = outside.filter((x) => x.cost == null);
   const missing = rows.filter((r) => !r.charge);
   const charged = sumOf(rows.map((r) => r.charge?.amount ?? 0));
   const rest = sumOf(outside.map((x) => x.cost ?? 0));
-  return { month, rows, missing, outside, charged, rest, total: charged + rest, complete: rows.length > 0 && !missing.length };
+  return {
+    month, rows, missing, outside, waiting, charged, rest, total: charged + rest,
+    complete: rows.length > 0 && !missing.length && !waiting.length,
+  };
 }
 
 /** Two months are compared only when both are complete and have the same cards. */
@@ -105,3 +129,9 @@ export function compareMonth(data, picture, today) {
 
 /** Months in which any card was charged, newest first. */
 export const chargedMonths = (cards) => [...new Set(cards.flatMap((card) => card.charges.map((c) => c.month)))].sort().reverse();
+
+/** The average of the last complete months, a year at most; null until there are two. */
+export function averageMonth(data, today) {
+  const full = chargedMonths(data.cards).slice(0, 12).map((month) => monthPicture(data, month, today)).filter((p) => p.complete);
+  return full.length < 2 ? null : { months: full.length, amount: Math.round(full.reduce((sum, p) => sum + p.total, 0) / full.length) };
+}

@@ -110,7 +110,7 @@ export const validSpan = (from, to) =>
   isMonth(from) && isMonth(to) && monthSpan(from, to) >= 1 && monthSpan(from, to) <= MAX_BILL_MONTHS;
 
 /** How many months a bill pays for: its own months when they are known, otherwise the usual cycle. */
-const billMonths = (service, bill) => (bill.from ? monthSpan(bill.from, bill.to) : service.cycle);
+export const billMonths = (service, bill) => (bill.from ? monthSpan(bill.from, bill.to) : service.cycle);
 
 /** The months a bill paid on this date most likely covers: right after the last bill, or up to last month. */
 export function suggestMonths(service, date) {
