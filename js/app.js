@@ -15,7 +15,9 @@ import { LIQUIDS, dyeTank, installGlass, pour, setTank, tank, tankSurface, vesse
 import { createMotion } from './motion.js';
 import { enableArranging } from './arrange.js';
 import { createTabs } from './tabs.js';
-import { choose, clearError, openSheet, setError } from './sheet.js';
+import { createGate } from './lock.js';
+import { MIN_CODE, canLock, canUseFace, openWithCode, wrapWithFace } from './vault.js';
+import { choose, clearError, openSheet, pickFile, setError } from './sheet.js';
 
 const stage = document.getElementById('stage');
 const rootScreen = document.getElementById('root');
@@ -23,11 +25,13 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.12.0'; // the same as in sw.js
+const VERSION = '2.13.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
 const SINCE_KEY = 'fixed-bills.since';
+const RESET_KEY = 'fixed-bills.reset';
+const LOCK_AFTER = 3 * 60_000; // ms away from the app before it asks again
 const CHART_BARS = 8;
 const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
 
@@ -321,6 +325,21 @@ function remindersScreen() {
     </li>`).join('')}</ul>`);
 }
 
+let faceReady = false; // whether this phone has Face ID that a web app may ask for
+function lockSettings() {
+  if (!canLock()) return '';
+  const row = (action, label, tone = '') => `<li><button type="button" class="row link ${tone}" data-action="${action}">${label}</button></li>`;
+  return `<h2 class="group-title">נעילה</h2>
+    <ul class="group">${!store.hasLock() ? row('set-lock', faceReady ? 'נעילה עם קוד ו-Face ID' : 'נעילה עם קוד') : `
+      ${store.hasFace() ? row('remove-face', 'ביטול Face ID') : faceReady ? row('add-face', 'הוספת Face ID') : ''}
+      ${row('change-code', 'שינוי הקוד')}
+      ${row('remove-lock', 'ביטול הנעילה', 'destructive')}`}
+    </ul>
+    <p class="footnote">${store.hasLock()
+      ? `הנתונים שמורים מוצפנים. האפליקציה ננעלת בכל הפעלה, ואחרי ${LOCK_AFTER / 60_000} דקות מחוץ לה. אם הקוד נשכח, ממשיכים מקובץ גיבוי. קובץ הגיבוי עצמו לא נעול.`
+      : 'הנתונים יישמרו מוצפנים, והאפליקציה תיפתח רק אחרי זיהוי.'}</p>`;
+}
+
 function settingsScreen() {
   const last = localStorage.getItem(BACKUP_KEY);
   const empty = isEmpty();
@@ -347,6 +366,7 @@ function settingsScreen() {
     <ul class="group">
       <li><button type="button" class="row link destructive" data-action="erase" ${empty ? 'disabled' : ''}>מחיקת כל הנתונים</button></li>
     </ul>
+    ${lockSettings()}
     <p class="footnote">גרסה <bdi dir="ltr">${VERSION}</bdi>. גרסה חדשה נטענת לבד כשיש אינטרנט.</p>`);
 }
 
@@ -753,6 +773,8 @@ function cardView(card) {
 const SCREENS = { services: servicesScreen, cards: cardsScreen, reminders: remindersScreen, settings: settingsScreen };
 const TABS = [['services', 'שירותים'], ['cards', 'החודש'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
 
+let started = false; // nothing is drawn before the data is there, which may take a code
+
 function paint(element, html) {
   const { scrollTop } = element;
   element.innerHTML = html;
@@ -836,6 +858,7 @@ function paintDetail() {
 }
 
 function render({ entering = false } = {}) {
+  if (!started) return;
   paint(rootScreen, SCREENS[state.tab]());
   if (entering) fillShelf();
   settle(rootScreen, state.tab, entering);
@@ -882,6 +905,7 @@ function hideDetail(animate = true) {
 }
 
 function applyRoute(animate) {
+  if (!started) return;
   const [, name, id] = location.hash.split('/');
   if ((name === 'service' && store.getService(id)) || (name === 'card' && store.getCard(id))) {
     if (opened() !== id) showDetail(name, id, animate);
@@ -943,7 +967,7 @@ function save(change) {
     store.update(change);
     return true;
   } catch {
-    toast('השמירה נכשלה. כדאי לפנות מקום במכשיר ולנסות שוב.');
+    toast(SAVE_FAILED);
     return false;
   }
 }
@@ -1682,28 +1706,29 @@ async function addToCalendar(service) {
 async function backup() {
   const data = store.getData();
   const file = new File([JSON.stringify(data, null, 2)], `bills-backup-${today}.json`, { type: 'application/json' });
-  if (!(await deliver(file))) return;
+  if (!(await deliver(file))) return false;
   localStorage.setItem(BACKUP_KEY, today);
   localStorage.setItem(BACKUP_MARK_KEY, fingerprint(data));
   render();
   toast('הגיבוי נשמר');
+  return true;
 }
 
+const contentsText = ({ services, cards, incomes, extras }) => `${services.length} שירותים${cards.length > 1 ? ` ו-${cards.length} כרטיסים` : cards.length ? ' וכרטיס אחד' : ''}${incomes.length ? ', עם הכנסות' : ''}${extras.length ? `, ${extras.length === 1 ? 'והוצאה חד-פעמית אחת' : `ו-${extras.length} הוצאות חד-פעמיות`}` : ''}`;
+
 function restore() {
-  const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
-  input.onchange = async () => {
+  pickFile(async (file) => {
     let incoming;
     try {
-      incoming = normalizeData(JSON.parse(await input.files[0].text()));
+      incoming = normalizeData(JSON.parse(await file.text()));
     } catch {
       toast('הקובץ אינו גיבוי של האפליקציה');
       return;
     }
     const now = store.getData();
-    const contents = ({ services, cards, incomes, extras }) => `${services.length} שירותים${cards.length > 1 ? ` ו-${cards.length} כרטיסים` : cards.length ? ' וכרטיס אחד' : ''}${incomes.length ? ', עם הכנסות' : ''}${extras.length ? `, ${extras.length === 1 ? 'והוצאה חד-פעמית אחת' : `ו-${extras.length} הוצאות חד-פעמיות`}` : ''}`;
     const yes = await choose({
       title: 'לשחזר מהגיבוי?',
-      message: `בגיבוי ${contents(incoming)}.${isEmpty(now) ? '' : ` הם יחליפו את מה שבמכשיר: ${contents(now)}.`}`,
+      message: `בגיבוי ${contentsText(incoming)}.${isEmpty(now) ? '' : ` הם יחליפו את מה שבמכשיר: ${contentsText(now)}.`}`,
       actions: [{ label: 'שחזור', value: true, destructive: !isEmpty(now) }],
     });
     if (!yes || !save(() => incoming)) return;
@@ -1711,8 +1736,7 @@ function restore() {
     localStorage.setItem(BACKUP_MARK_KEY, fingerprint(store.getData()));
     render();
     toast('הגיבוי שוחזר');
-  };
-  input.click();
+  });
 }
 
 async function erase() {
@@ -1722,6 +1746,130 @@ async function erase() {
     actions: [{ label: 'מחיקת הכול', value: true, destructive: true }],
   });
   if (yes && save(() => ({ services: [] }))) toast('הנתונים נמחקו');
+}
+
+// ---------- the lock ----------
+
+const SAVE_FAILED = 'השמירה נכשלה. כדאי לפנות מקום במכשיר ולנסות שוב.';
+// Typed as text and drawn as dots: a password field would offer to invent a code that nobody remembers.
+const codeField = (label, name) => field(label, `<input name="${name}" class="code" type="text" dir="ltr" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />`);
+
+/** Asks for a new code twice, and hands it over. */
+function newCodeForm({ title, save, onCode }) {
+  openSheet({
+    title,
+    save,
+    body: `<div class="fields">${codeField('קוד חדש', 'code')}${codeField('שוב, לאישור', 'again')}</div>
+      <p class="footnote">לפחות ${MIN_CODE} ספרות או אותיות. ככל שהקוד ארוך יותר, קשה יותר לנחש אותו.</p>
+      <p class="footnote">הקוד לא נשמר בשום מקום ואי אפשר לשחזר אותו. אם הוא נשכח, ממשיכים מקובץ גיבוי.</p>`,
+    onReady: (form) => form.elements.code.focus({ preventScroll: true }),
+    async onSave(form) {
+      const { code, again } = form.elements;
+      if (code.value.length < MIN_CODE) return setError(form, 'code', `לפחות ${MIN_CODE} תווים`);
+      if (again.value !== code.value) return setError(form, 'again', 'הקוד השני שונה מהראשון');
+      try {
+        await onCode(code.value);
+        return true;
+      } catch {
+        return toast(SAVE_FAILED);
+      }
+    },
+  });
+}
+
+/** Asks for the present code, and goes on with the key it opens. */
+function askCode({ title, save, onKey }) {
+  let raw;
+  openSheet({
+    title,
+    save,
+    body: `<div class="fields">${codeField('הקוד הנוכחי', 'code')}</div>`,
+    onReady: (form) => form.elements.code.focus({ preventScroll: true }),
+    async onSave(form) {
+      raw = await openWithCode(store.getVault(), form.elements.code.value);
+      if (!raw) return setError(form, 'code', 'הקוד לא נכון');
+      setTimeout(() => onKey(raw)); // after this sheet has closed
+      return true;
+    },
+  });
+}
+
+async function setLock() {
+  const saved = isEmpty() || localStorage.getItem(BACKUP_MARK_KEY) === fingerprint(store.getData());
+  if (!saved) {
+    const first = await choose({
+      title: 'לשמור גיבוי לפני הנעילה?',
+      message: 'אם הקוד יישכח, רק קובץ גיבוי יחזיר את הנתונים.',
+      actions: [{ label: 'שמירת גיבוי', value: 'backup' }, { label: 'להמשיך בלי גיבוי', value: 'go' }],
+    });
+    if (!first || (first === 'backup' && !(await backup()))) return;
+  }
+  newCodeForm({
+    title: 'נעילת האפליקציה',
+    save: 'הפעלת הנעילה',
+    async onCode(code) {
+      const raw = await store.lock(code);
+      render();
+      // The question about Face ID says it as well; a message would cover its button.
+      if (faceReady) setTimeout(() => addFace(raw, 'הנעילה הופעלה. '), 400);
+      else toast('הנעילה הופעלה');
+    },
+  });
+}
+
+async function addFace(raw, news = '') {
+  // The phone shows Face ID only right after a tap, so there is always one here.
+  const yes = await choose({
+    title: 'לפתוח גם עם Face ID?',
+    message: `${news}האייפון ישמור מפתח גישה לאפליקציה, והקוד ימשיך לעבוד תמיד.`,
+    actions: [{ label: 'הפעלת Face ID', value: true }],
+    cancel: 'רק עם קוד',
+  });
+  if (!yes) return;
+  try {
+    const face = await wrapWithFace(raw, () => choose({
+      title: 'עוד אישור אחד', message: 'צריך זיהוי נוסף כדי לסיים.', actions: [{ label: 'המשך', value: true }],
+    }));
+    if (!face) return toast('Face ID לא זמין כאן. האפליקציה נפתחת עם הקוד.');
+    await store.setFace(face);
+    render();
+    toast('Face ID הופעל');
+  } catch {
+    toast('Face ID לא הופעל. אפשר לנסות שוב בהגדרות.');
+  }
+}
+
+const changeCode = () => askCode({
+  title: 'שינוי הקוד',
+  save: 'המשך',
+  onKey: (raw) => newCodeForm({
+    title: 'קוד חדש',
+    save: 'שמירת הקוד',
+    async onCode(code) {
+      await store.setCode(raw, code);
+      toast('הקוד שונה');
+    },
+  }),
+});
+
+const removeLock = () => askCode({
+  title: 'ביטול הנעילה',
+  save: 'ביטול הנעילה',
+  async onKey() {
+    try {
+      await store.unlockForGood();
+      render();
+      toast('הנעילה בוטלה');
+    } catch { toast(SAVE_FAILED); }
+  },
+});
+
+async function removeFace() {
+  try {
+    await store.setFace(undefined);
+    render();
+    toast('Face ID בוטל. האפליקציה נפתחת עם הקוד.');
+  } catch { toast(SAVE_FAILED); }
 }
 
 // ---------- actions ----------
@@ -1790,6 +1938,11 @@ const actions = {
   'set-order': (d) => { save((data) => withOrder(data, today, d.order)); },
   'set-theme': (d) => billsTheme.set(d.themeChoice, render),
   calendar: (d) => addToCalendar(store.getService(d.id)),
+  'set-lock': setLock,
+  'change-code': changeCode,
+  'remove-lock': removeLock,
+  'add-face': () => askCode({ title: 'הוספת Face ID', save: 'המשך', onKey: addFace }),
+  'remove-face': removeFace,
   backup,
   restore,
   erase,
@@ -1810,8 +1963,13 @@ enableArranging(rootScreen, {
   },
 });
 
+let leftAt = Date.now();
 document.addEventListener('visibilitychange', () => {
   const now = toISO(new Date());
+  // With a lock, the picture of the app among the open apps stays empty as well.
+  if (document.hidden) leftAt = Date.now();
+  else if (store.hasLock() && Date.now() - leftAt >= LOCK_AFTER) showGate();
+  document.documentElement.classList.toggle('away', document.hidden && store.hasLock());
   // Whoever picks up the phone next does not see the income.
   if (document.hidden && state.reveal) {
     state.reveal = false;
@@ -1828,13 +1986,53 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => rend
 
 installGlass();
 store.load();
-noteFirstUse();
-store.subscribe(() => {
+store.whenSaveFails(() => toast(SAVE_FAILED));
+
+function start() {
+  if (started) return;
+  started = true;
   noteFirstUse();
-  render();
+  store.subscribe(() => {
+    noteFirstUse();
+    render();
+  });
+  render({ entering: true });
+  applyRoute(false);
+}
+
+const gate = createGate({
+  onOpen: start,
+  onReset(restored) {
+    // What is on the device now is also in the file.
+    if (restored) localStorage.setItem(BACKUP_MARK_KEY, fingerprint(store.getData()));
+    else for (const old of [BACKUP_KEY, BACKUP_MARK_KEY, SINCE_KEY]) localStorage.removeItem(old);
+    sessionStorage.setItem(RESET_KEY, restored ? 'restored' : 'empty');
+    // A clean start: nothing of the old data stays on the screen or in memory.
+    history.replaceState(null, '', location.pathname + location.search);
+    location.reload();
+  },
+  describe: contentsText,
+  backupText() {
+    const last = localStorage.getItem(BACKUP_KEY);
+    return isISODate(last) ? `הגיבוי האחרון מהמכשיר הזה נשמר ב-${fmtDate(last)}.` : 'מהמכשיר הזה עוד לא נשמר גיבוי.';
+  },
 });
-render({ entering: true });
-applyRoute(false);
+function showGate() {
+  toastBox.innerHTML = '';
+  gate.show();
+}
+if (store.hasLock()) showGate();
+else start();
+
+canUseFace().then((ready) => {
+  faceReady = ready;
+  if (state.tab === 'settings') render();
+});
+const wasReset = sessionStorage.getItem(RESET_KEY);
+if (wasReset) {
+  sessionStorage.removeItem(RESET_KEY);
+  toast(wasReset === 'restored' ? 'הגיבוי שוחזר. אפשר לקבוע קוד חדש בהגדרות.' : 'האפליקציה אופסה');
+}
 if (store.loadFailed) toast('הנתונים השמורים לא נקראו. אפשר לשחזר מגיבוי בהגדרות.');
 navigator.storage?.persist?.();
 
@@ -1850,7 +2048,9 @@ function keepUpdated(worker) {
   let controlled = Boolean(worker.controller);
   let moving = false;
   const reload = () => {
-    if (document.querySelector('.layer, .lifted, .tab-lens.glass')) return setTimeout(reload, 1000);
+    // An open lock would have to be opened again, so with one the change waits for the next time it closes.
+    const busy = store.hasLock() ? !gate.isIdle() : document.querySelector('.layer, .lifted, .tab-lens.glass');
+    if (busy) return setTimeout(reload, 1000);
     sessionStorage.setItem(UPDATED_KEY, '1');
     location.reload();
   };

@@ -87,7 +87,7 @@ export function choose({ title, message = '', actions, cancel = 'ביטול' }) 
 }
 
 /**
- * Form sheet. `onSave(form)` returns true to close the sheet; anything else keeps it open.
+ * Form sheet. `onSave(form)` returns true, or a promise of it, to close the sheet; anything else keeps it open.
  * Leaving with unsaved input asks first.
  */
 export function openSheet({ title, body, save = 'שמירה', onSave, onInput, onClick, onReady }) {
@@ -140,8 +140,15 @@ export function openSheet({ title, body, save = 'שמירה', onSave, onInput, o
     e.preventDefault();
     if (entry.closed) return;
     form.querySelectorAll('.field').forEach(clearError);
-    if (onSave(form) === true) entry.close();
-    else form.querySelector('[aria-invalid=true]')?.focus();
+    const finish = (done) => {
+      if (done === true) entry.close();
+      else form.querySelector('[aria-invalid=true]')?.focus();
+    };
+    const result = onSave(form);
+    if (!(result instanceof Promise)) return finish(result);
+    const button = root.querySelector('[type=submit]');
+    button.disabled = true;
+    result.catch(() => false).then((done) => { button.disabled = false; finish(done); });
   });
   root.querySelector('[data-close]').onclick = () => requestClose();
   root.querySelector('.scrim').onclick = () => requestClose();
@@ -178,6 +185,15 @@ export function openSheet({ title, body, save = 'שמירה', onSave, onInput, o
   head.addEventListener('pointerup', release);
   head.addEventListener('pointercancel', release);
   return entry;
+}
+
+let picker; // held here: an input that nothing points to may be discarded before the file comes back
+
+/** Lets the person choose a backup file. */
+export function pickFile(onFile) {
+  picker = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+  picker.onchange = (e) => e.target.files[0] && onFile(e.target.files[0]);
+  picker.click();
 }
 
 export function setError(form, name, message) {

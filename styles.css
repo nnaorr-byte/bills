@@ -801,6 +801,49 @@ h1 {
 .dialog .destructive { color: var(--over); font-weight: 600; }
 .dialog .dialog-cancel { margin-top: 0.5rem; font-weight: 600; }
 
+/* ---------- the lock ---------- */
+
+/* Dots instead of what is typed. */
+.code { -webkit-text-security: disc; }
+.away body { visibility: hidden; }
+.gate {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 0;
+  background: var(--bg);
+  color: var(--ink);
+}
+.gate-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 100%;
+  max-width: 24rem;
+  margin-inline: auto;
+  padding: calc(var(--safe-top) + 1.5rem) var(--gutter) calc(var(--safe-bottom) + 1.5rem + var(--keyboard, 0px));
+  text-align: center;
+}
+.gate .vessel { --size: 8rem; align-self: center; margin-bottom: 1rem; }
+.gate h2 { margin-bottom: 0.75rem; font-size: 1.5rem; line-height: 1.25; }
+.gate p { color: var(--ink-2); text-wrap: pretty; }
+.gate form { display: grid; gap: 0.75rem; }
+.gate .field { border-radius: 1.625rem; background: var(--surface); }
+.gate .field:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+.gate .pill { justify-content: center; min-height: 3.125rem; border-radius: 1.5625rem; }
+.gate .pill.destructive { background: color-mix(in srgb, var(--over) 12%, transparent); color: var(--over); }
+.gate .text-button { justify-content: center; }
+.gate .text-button.destructive { color: var(--over); }
+.gate .gate-error { min-height: 1.4em; color: var(--over); font-weight: 600; }
+.gate.busy .pill { opacity: 0.5; }
+
 #toast {
   position: fixed;
   inset-inline: 1rem;
