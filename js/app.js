@@ -1,8 +1,12 @@
 import {
-  CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
-  isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
+  CARD_COLORS, CATEGORIES, CYCLES, DEFAULT_LEAD_DAYS, GROUPS, KINDS, addDays, addMonths, arranged, backupDue, compare, compareBill, expectedAt, fingerprint, groupOf,
+  LAST_CARD_DAY, isISODate, monthSpan, monthsIn, moved, newId, normalizeData, parseAmount, pastPeriods, reminders, renewed, sortedBills, standing, suggestMonths,
   summarize, toISO, validSpan, withOrder, yearEnd, yearlyImpact,
 } from './model.js';
+import {
+  chargeDate, chargeIn, chargePeriod, chargedMonths, compareCharge, compareMonth, dateOf, dueMonth, monthPicture, paidBy, shownMonth,
+  sortedCharges, suggestChargeMonth,
+} from './cards.js';
 import * as store from './store.js';
 import { buildICS } from './ics.js';
 import { icons } from './icons.js';
@@ -18,7 +22,7 @@ const detailScreen = document.getElementById('detail');
 const dock = document.getElementById('dock');
 const toastBox = document.getElementById('toast');
 
-const VERSION = '2.7.0'; // the same as in sw.js
+const VERSION = '2.8.0'; // the same as in sw.js
 const UPDATED_KEY = 'fixed-bills.updated';
 const BACKUP_KEY = 'fixed-bills.last-backup';
 const BACKUP_MARK_KEY = 'fixed-bills.backup-mark';
@@ -27,7 +31,7 @@ const CHART_BARS = 8;
 const RANGE = 30; // percent at which a vessel is as full, or as low, as it gets
 
 let today = toISO(new Date());
-const state = { tab: 'services', serviceId: null, billId: null };
+const state = { tab: 'services', serviceId: null, billId: null, cardId: null, chargeId: null, month: null };
 
 // ---------- formatting ----------
 
@@ -52,6 +56,9 @@ const fmtDate = (iso) => (iso.slice(0, 4) === today.slice(0, 4) ? dayMonth : day
 const monthName = formatter({ month: 'long' });
 const monthYear = formatter({ month: 'long', year: 'numeric' });
 const monthDate = (m) => asDate(`${m}-01`);
+/** The year is said only when it is not this one. */
+const monthTitle = (m) => (m.slice(0, 4) === today.slice(0, 4) ? monthName : monthYear).format(monthDate(m));
+const dayAndMonth = formatter({ day: 'numeric', month: 'numeric' });
 
 /** The months a bill pays for, or its payment date when they were not filled in. */
 function billName({ from, to, date }) {
@@ -201,7 +208,7 @@ function servicesScreen() {
         ${sum.comparison ? `<p class="tank-note">${sum.comparison.state === 'same' ? 'כמו הרגיל' : `${deltaText({ ...sum.comparison, diff: Math.round(sum.comparison.diff) })} מהרגיל`}</p>` : ''}`)}
     </section>
     <h2 class="sr-only">כמה עולה כל שירות</h2>
-    <ul class="shelf">${services.map(serviceTile).join('')}
+    <ul class="shelf" data-arrange>${services.map(serviceTile).join('')}
       <li><button type="button" class="service new" data-action="new-service"><span class="vessel">${icons.plus}</span><span class="service-name">הוספת שירות</span></button></li>
     </ul>
     ${services.length > 1 ? '<p class="footnote">כדי להזיז סמל, לוחצים עליו לחיצה ארוכה וגוררים.</p>' : ''}
@@ -244,15 +251,17 @@ function planFacts(service) {
     <dl class="facts">${fact('ליצור קשר עד', contactDate)}${fact('סיום החבילה', endDate)}</dl>`;
 }
 
-const needsBackup = () => backupDue(store.getData().services, {
+const needsBackup = () => backupDue(store.getData(), {
   last: localStorage.getItem(BACKUP_KEY),
   mark: localStorage.getItem(BACKUP_MARK_KEY),
   since: localStorage.getItem(SINCE_KEY),
 }, today);
 
-/** Remembers when the first service was added, for the first backup reminder. */
+const isEmpty = ({ services, cards } = store.getData()) => !services.length && !cards.length;
+
+/** Remembers when the first service or card was added, for the first backup reminder. */
 function noteFirstUse() {
-  if (!store.getData().services.length) localStorage.removeItem(SINCE_KEY);
+  if (isEmpty()) localStorage.removeItem(SINCE_KEY);
   else if (!localStorage.getItem(SINCE_KEY)) {
     try { localStorage.setItem(SINCE_KEY, today); } catch { /* No room: only this reminder is lost. */ }
   }
@@ -271,13 +280,14 @@ function backupCard() {
 function remindersScreen() {
   const list = reminders(store.getData().services, today);
   const card = needsBackup() ? backupCard() : '';
-  if (!list.length) {
+  const charges = store.getData().cards.map((c) => ({ card: c, month: dueMonth(c, today) })).filter((x) => x.month);
+  if (!list.length && !charges.length) {
     return screen('תזכורות', `${card}<div class="empty">
       <p class="empty-title">אין תאריכי סיום</p>
       <p>כשמוסיפים תאריך סיום לחבילה או לביטוח, התזכורת לחדש או ליצור קשר מופיעה כאן.</p>
     </div>`);
   }
-  return screen('תזכורות', `${card}<ul class="cards">${list.map((r) => `
+  return screen('תזכורות', `${card}<ul class="cards">${charges.map(chargeReminder).join('')}${list.map((r) => `
     <li class="card">
       <button type="button" class="row" data-action="open" data-id="${r.service.id}">
         ${serviceVessel(r.service)}
@@ -292,7 +302,7 @@ function remindersScreen() {
 
 function settingsScreen() {
   const last = localStorage.getItem(BACKUP_KEY);
-  const count = store.getData().services.length;
+  const empty = isEmpty();
   return screen('הגדרות', `
     ${installNotice()}
     <h2 class="group-title">תצוגה</h2>
@@ -309,15 +319,23 @@ function settingsScreen() {
       : 'מההוצאה הגדולה לקטנה, לפי הסכום לחודש. הזזה של סמל עוברת לסדר שלך.'}</p>
     <h2 class="group-title">גיבוי</h2>
     <ul class="group">
-      <li><button type="button" class="row link" data-action="backup" ${count ? '' : 'disabled'}>שמירת גיבוי לקובץ</button></li>
+      <li><button type="button" class="row link" data-action="backup" ${empty ? 'disabled' : ''}>שמירת גיבוי לקובץ</button></li>
       <li><button type="button" class="row link" data-action="restore">שחזור מגיבוי</button></li>
     </ul>
     <p class="footnote">הנתונים שמורים רק במכשיר הזה. ${isISODate(last) ? `גיבוי אחרון: ${fmtDate(last)}.` : 'עוד לא נשמר גיבוי.'}</p>
     <ul class="group">
-      <li><button type="button" class="row link destructive" data-action="erase" ${count ? '' : 'disabled'}>מחיקת כל הנתונים</button></li>
+      <li><button type="button" class="row link destructive" data-action="erase" ${empty ? 'disabled' : ''}>מחיקת כל הנתונים</button></li>
     </ul>
     <p class="footnote">גרסה <bdi dir="ltr">${VERSION}</bdi>. גרסה חדשה נטענת לבד כשיש אינטרנט.</p>`);
 }
+
+/** One column of a chart. base: what the amount went over, painted red from there up. */
+const tube = ({ attributes, on, name, tag, amount, base = null, max }) => `
+  <button type="button" class="column" ${attributes} aria-pressed="${on}" aria-label="${name}, ${plainMoney(amount)}">
+    <span class="column-area"><span class="tube"><i style="--h:${(amount / max).toFixed(4)}"></i>${base == null ? ''
+      : `<b style="--from:${(base / max).toFixed(4)};--h:${(amount / max).toFixed(4)}"></b>`}</span></span>
+    <span class="column-label">${tag}</span>
+  </button>`;
 
 function chart(service, bills, selected) {
   if (bills.length < 2) return '';
@@ -326,13 +344,10 @@ function chart(service, bills, selected) {
   const max = Math.max(...shown.map((b) => b.amount), agreed ?? 0) || 1;
   const column = (b) => {
     const { main } = compareBill(service, b);
-    const over = main?.state === 'over'
-      ? `<b style="--from:${(main.base / max).toFixed(4)};--h:${(b.amount / max).toFixed(4)}"></b>` : '';
-    return `<button type="button" class="column" data-action="select-bill" data-bill="${b.id}"
-        aria-pressed="${b.id === selected?.id}" aria-label="${billName(b)}, ${plainMoney(b.amount)}">
-        <span class="column-area"><span class="tube"><i style="--h:${(b.amount / max).toFixed(4)}"></i>${over}</span></span>
-        <span class="column-label">${billTag(b)}</span>
-      </button>`;
+    return tube({
+      attributes: `data-action="select-bill" data-bill="${b.id}"`, on: b.id === selected?.id, name: billName(b), tag: billTag(b),
+      amount: b.amount, base: main?.state === 'over' ? main.base : null, max,
+    });
   };
   return `<div class="chart" role="group" aria-label="חשבוניות אחרונות, מהישנה לחדשה">
     <div class="plot">
@@ -413,7 +428,7 @@ function detailView(service) {
 
   const status = reminder && reminder.status !== 'later'
     ? `<p class="plan-status ${reminder.status === 'soon' ? '' : 'alert'}">${attentionText(reminder)}</p>` : '';
-  const meta = [service.provider, isTerm ? KINDS.term : service.kind === 'usage' ? `${KINDS.usage}, ${CYCLES[service.cycle]}` : CYCLES[service.cycle]]
+  const meta = [service.provider, isTerm ? KINDS.term : service.kind === 'usage' ? `${KINDS.usage}, ${CYCLES[service.cycle]}` : CYCLES[service.cycle], store.getCard(service.card)?.name]
     .filter(Boolean).map(esc).join(', ');
   return `
     <header class="bar">${lead}<span class="bar-title" aria-hidden="true">${esc(service.name)}</span></header>
@@ -433,10 +448,169 @@ function detailView(service) {
     </main>`;
 }
 
+// ---------- credit cards ----------
+
+const cardKey = (card) => `card-${card.color}`;
+const chargeDay = (card, month) => fmtDate(chargeDate(card, month));
+const sum = (n) => money(Math.round(n));
+
+function cardTile(card, month) {
+  const charge = chargeIn(card, month);
+  const c = charge && compareCharge(card, charge);
+  const due = chargeDate(card, month) <= today;
+  const note = c ? `<span class="service-note ${c.state}">${deltaText(c)}</span>`
+    : charge ? '' : `<span class="service-note ${due ? 'over' : ''}">${due ? 'חסר חיוב' : `החיוב ב-${dayAndMonth.format(asDate(chargeDate(card, month)))}`}</span>`;
+  return `<li><button type="button" class="service" data-action="open-card" data-id="${card.id}">
+    ${vessel(cardKey(card), { percent: offset(c), empty: !charge, line: true })}
+    <span class="service-name">${esc(card.name)}</span>
+    <span class="service-amount ${charge && plainMoney(charge.amount).length > 7 ? 'long' : ''}">${charge ? money(charge.amount) : '—'}</span>
+    ${note}
+  </button></li>`;
+}
+
+/** What stands between this month and its final amount. A charge that is late comes before one that is still to come. */
+function missingText({ missing, month }) {
+  const late = missing.filter((r) => r.due);
+  const [first] = late.length ? late : missing;
+  if (late.length > 1) return `חסרים ${late.length} חיובים`;
+  return late.length ? `חסר החיוב של ${esc(first.card.name)}` : `החיוב של ${esc(first.card.name)} ב-${chargeDay(first.card, month)}`;
+}
+
+function breakdown(picture) {
+  const row = (label, value, detail, extra = '') => `<div class="fact ${extra}"><dt>${label}${detail ? `<small>${detail}</small>` : ''}</dt><dd>${value}</dd></div>`;
+  const names = (list, name) => list.map((x) => esc(name(x))).join(', ');
+  const priced = picture.outside.filter((x) => x.cost != null);
+  const unknown = picture.outside.filter((x) => x.cost == null);
+  const rest = [names(priced, (x) => x.service.name), unknown.length && `עוד בלי סכום: ${names(unknown, (x) => x.service.name)}`].filter(Boolean).join('. ');
+  return `<h2 class="group-title">ממה זה מורכב</h2>
+    <dl class="group facts breakdown">
+      ${row('חיובי הכרטיסים', money(picture.charged), names(picture.rows.filter((r) => r.charge), (r) => r.card.name))}
+      ${row('שירותים שלא בכרטיס', money(picture.rest), rest)}
+      ${row(picture.complete ? 'סך הכול' : 'עד עכשיו', money(picture.total), '', 'sum')}
+    </dl>
+    <p class="footnote">שירות שלא בכרטיס נספר לפי הסכום שלו לחודש, כך שחשבון לכמה חודשים לא מקפיץ חודש אחד.</p>`;
+}
+
+/** Totals of the months that were entered; pressing one shows it. */
+function monthsChart(data, shown) {
+  const months = chargedMonths(data.cards).slice(0, CHART_BARS).reverse();
+  if (months.length < 2) return '';
+  const pictures = months.map((month) => monthPicture(data, month, today));
+  const max = Math.max(...pictures.map((p) => p.total)) || 1;
+  const { hi, lo } = LIQUIDS.total;
+  return `<h2 class="group-title">לפי חודשים</h2>
+    <div class="chart" style="--hi:${hi};--lo:${lo}" role="group" aria-label="סך הכול בכל חודש, מהישן לחדש"><div class="plot">${pictures.map((p) => tube({
+      attributes: `data-action="select-month" data-month="${p.month}"`, on: p.month === shown,
+      name: monthYear.format(monthDate(p.month)), tag: Number(p.month.slice(5)), amount: p.total, max,
+    })).join('')}</div></div>`;
+}
+
+function cardsScreen() {
+  const data = store.getData();
+  const { cards, services } = data;
+  if (!cards.length) {
+    return screen('כרטיסים', `
+      <p class="lead">מזינים פעם בחודש את החיוב של כל כרטיס, ורואים כמה החודש עלה באמת. בוחרים צבע לכרטיס הראשון.</p>
+      <ul class="starters">${Object.entries(CARD_COLORS).map(([color, label]) => `
+        <li><button type="button" data-action="new-card" data-color="${color}">${vessel(`card-${color}`)}<span>${label}</span></button></li>`).join('')}</ul>
+      <p class="footnote starters-note">לא צריך מספר כרטיס. מספיק שם.</p>`);
+  }
+  const month = state.month && chargedMonths(cards).includes(state.month) ? state.month : shownMonth(cards, today);
+  const picture = monthPicture(data, month, today);
+  const c = compareMonth(data, picture, today);
+  const note = c ? (c.state === 'same' ? `כמו ב${monthTitle(addMonths(month, -1))}` : `${deltaText(c)} מ${monthTitle(addMonths(month, -1))}`)
+    : picture.missing.length ? missingText(picture) : '';
+  const unmarked = services.filter((s) => !s.card).length;
+  return screen('כרטיסים', `
+    <section aria-label="סיכום ${monthTitle(month)}">
+      ${tank('total', offset(c), `
+        <p class="tank-label">${picture.complete ? `סך הכול ב${monthTitle(month)}` : `${monthTitle(month)}, עד עכשיו`}</p>
+        ${headline(picture.total)}
+        <p class="tank-note">${note}</p>`)}
+    </section>
+    <h2 class="sr-only">החיוב של כל כרטיס</h2>
+    <ul class="shelf">${cards.map((card) => cardTile(card, month)).join('')}
+      <li><button type="button" class="service new" data-action="new-card"><span class="vessel">${icons.plus}</span><span class="service-name">הוספת כרטיס</span></button></li>
+    </ul>
+    ${unmarked ? `<section class="card ask-card">
+      <h2 class="row-name">${unmarked === 1 ? 'שירות אחד עוד לא סומן' : `${unmarked} שירותים עוד לא סומנו`}</h2>
+      <p class="row-sub">כרגע הם נספרים כלא בכרטיס. שירות שמחויב בכרטיס נספר ככה פעמיים, עד שמסמנים אותו.</p>
+      <div class="actions"><button type="button" class="pill primary" data-action="assign">סימון השירותים</button></div>
+    </section>` : ''}
+    ${breakdown(picture)}
+    ${monthsChart(data, month)}`);
+}
+
+function chargeReminder({ card, month }) {
+  const date = chargeDate(card, month);
+  return `<li class="card">
+    <button type="button" class="row" data-action="open-card" data-id="${card.id}">
+      ${vessel(cardKey(card), { empty: true })}
+      <span class="row-main"><span class="row-name">${esc(card.name)}</span>
+      <span class="row-sub alert">${date === today ? 'היום יום החיוב' : `יום החיוב היה ב-${fmtDate(date)}`}, והסכום עוד לא הוזן</span></span>
+      <span class="chevron">${icons.forward}</span>
+    </button>
+    <div class="actions"><button type="button" class="pill primary" data-action="new-charge" data-id="${card.id}">הזנת החיוב</button></div>
+  </li>`;
+}
+
+function cardView(card) {
+  const charges = sortedCharges(card);
+  const { services } = store.getData();
+  const selected = charges.find((c) => c.id === state.chargeId) ?? charges[0];
+  const c = selected && compareCharge(card, selected);
+  const { list, total } = paidBy(card, services, selected ? dateOf(selected.month, today) : today);
+  const previous = selected && monthTitle(addMonths(selected.month, -1));
+  const fact = (label, value, detail = '') => `<div class="fact"><dt>${label}${detail ? `<small>${detail}</small>` : ''}</dt><dd>${value}</dd></div>`;
+  const shown = charges.slice(0, CHART_BARS).reverse();
+  const max = Math.max(...shown.map((x) => x.amount), 0) || 1;
+  const span = (month) => {
+    const { from, to } = chargePeriod(card, month);
+    return `<bdi>${dayAndMonth.format(asDate(from))} עד ${dayAndMonth.format(asDate(to))}</bdi>`;
+  };
+  const facts = selected && [
+    fact('תאריך החיוב', chargeDay(card, selected.month)),
+    fact('תקופת החיוב', span(selected.month)),
+    ...(list.length ? [
+      fact('תשלומים קבועים', money(total), `${list.length === 1 ? 'שירות אחד' : `${list.length} שירותים`}, בממוצע לחודש`),
+      // A yearly payment can be larger than one charge; then there is nothing to take apart.
+      total <= selected.amount ? fact('קניות וכל השאר', sum(selected.amount - total)) : '',
+    ] : []),
+  ].join('');
+  return `
+    <header class="bar"><button type="button" class="text-button back" data-action="back">${icons.back}<span>חזרה</span></button>
+      <button type="button" class="text-button edit" data-action="edit-card" data-id="${card.id}">עריכה</button>
+      <span class="bar-title" aria-hidden="true">${esc(card.name)}</span></header>
+    <main class="content">
+      <div class="title-row"><div><h1>${esc(card.name)}</h1><p>החיוב ב-${card.day} בכל חודש</p></div></div>
+      ${tank(cardKey(card), offset(c), selected ? `<p class="tank-label">חיוב ${monthTitle(selected.month)}</p>
+        ${headline(selected.amount)}
+        <p class="tank-note">${c ? (c.state === 'same' ? `כמו ב${previous}` : `${deltaText(c)} מ${previous}`) : ''}</p>`
+        : '<p class="tank-label">חיוב חודשי</p><p class="total word">לא הוזן</p><p class="tank-note"></p>')}
+      <section class="card bill-card" style="--hi:${LIQUIDS[cardKey(card)].hi};--lo:${LIQUIDS[cardKey(card)].lo}">
+        ${selected ? `<dl class="facts">${facts}</dl>` : `<p class="hint">מזינים סכום אחד לחודש, כמו שהוא מופיע בפירוט החיוב.</p>
+        <div class="actions"><button type="button" class="pill primary" data-action="new-charge" data-id="${card.id}">הזנת חיוב</button></div>`}
+        ${shown.length > 1 ? `<div class="chart" role="group" aria-label="חיובים אחרונים, מהישן לחדש"><div class="plot">${shown.map((x) => tube({
+          attributes: `data-action="select-charge" data-charge="${x.id}"`, on: x.id === selected.id,
+          name: monthYear.format(monthDate(x.month)), tag: Number(x.month.slice(5)), amount: x.amount, max,
+        })).join('')}</div></div>` : ''}
+      </section>
+      ${services.length ? `<h2 class="group-title">מה מחויב בכרטיס</h2>
+      <ul class="group">${list.map(({ service, cost }) => `<li><button type="button" class="row" data-action="open" data-id="${service.id}">
+          ${serviceVessel(service)}<span class="row-main"><span class="row-name">${esc(service.name)}</span></span>${cost == null ? '' : sum(cost)}<span class="chevron">${icons.forward}</span>
+        </button></li>`).join('')}
+        <li><button type="button" class="row link" data-action="assign">סימון השירותים</button></li></ul>` : ''}
+      ${charges.length ? `<h2 class="group-title">כל החיובים</h2>
+      <ul class="group">${charges.map((x) => `<li><button type="button" class="row bill" data-action="edit-charge" data-charge="${x.id}">
+        <span class="row-main">${monthYear.format(monthDate(x.month))}<span class="row-sub">${span(x.month)}</span></span>${money(x.amount)}<span class="chevron">${icons.forward}</span>
+      </button></li>`).join('')}</ul>` : ''}
+    </main>`;
+}
+
 // ---------- rendering and navigation ----------
 
-const SCREENS = { services: servicesScreen, reminders: remindersScreen, settings: settingsScreen };
-const TABS = [['services', 'שירותים'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
+const SCREENS = { services: servicesScreen, cards: cardsScreen, reminders: remindersScreen, settings: settingsScreen };
+const TABS = [['services', 'שירותים'], ['cards', 'כרטיסים'], ['reminders', 'תזכורות'], ['settings', 'הגדרות']];
 
 function paint(element, html) {
   const { scrollTop } = element;
@@ -483,16 +657,18 @@ const tabs = createTabs({
   copy: dock.querySelector('.tab-view .tab-row'),
 }, { count: TABS.length, onPick: (index) => openTab(TABS[index][0]) });
 
-/** What the plus button does here: a term gets a new period, anything else gets a bill. */
+/** What the plus button does here: a card gets a charge, a term gets a new period, anything else gets a bill. */
 function addTarget() {
+  if (state.cardId || (state.tab === 'cards' && !state.serviceId)) return store.getData().cards.length ? 'charge' : 'card';
   if (state.serviceId && store.getService(state.serviceId)?.kind === 'term') return 'renew';
   return store.getData().services.some((s) => s.kind !== 'term') ? 'bill' : 'service';
 }
 
 /** Updates the dock in place, so that the selection slides from tab to tab. */
 function renderDock() {
-  const { services } = store.getData();
-  const urgent = reminders(services, today).filter((r) => r.status !== 'later').length + (needsBackup() ? 1 : 0);
+  const { services, cards } = store.getData();
+  const urgent = reminders(services, today).filter((r) => r.status !== 'later').length
+    + cards.filter((card) => dueMonth(card, today)).length + (needsBackup() ? 1 : 0);
   tabs.select(TABS.findIndex(([key]) => key === state.tab));
   dock.querySelectorAll('[data-tab]').forEach((button, i) => {
     const [key, label] = TABS[i];
@@ -502,18 +678,27 @@ function renderDock() {
   });
   dock.querySelectorAll('.badge').forEach((badge) => badge.remove());
   if (urgent) dock.querySelectorAll('[data-face=reminders]').forEach((face) => face.insertAdjacentHTML('beforeend', `<b class="badge">${urgent}</b>`));
-  dock.querySelector('.add').setAttribute('aria-label', { bill: 'הוספת חשבונית', renew: 'חידוש התקופה', service: 'הוספת שירות' }[addTarget()]);
+  dock.querySelector('.add').setAttribute('aria-label', { bill: 'הוספת חשבונית', renew: 'חידוש התקופה', service: 'הוספת שירות', charge: 'הוספת חיוב', card: 'הוספת כרטיס' }[addTarget()]);
+}
+
+/** The service or the card that is open over the tab. */
+const opened = () => state.serviceId ?? state.cardId;
+function openedView() {
+  const service = store.getService(state.serviceId);
+  if (service) return detailView(service);
+  const card = store.getCard(state.cardId);
+  return card && cardView(card);
+}
+function paintDetail() {
+  paint(detailScreen, openedView());
+  settle(detailScreen, opened());
 }
 
 function render({ entering = false } = {}) {
   paint(rootScreen, SCREENS[state.tab]());
   if (entering) fillShelf();
   settle(rootScreen, state.tab, entering);
-  const service = state.serviceId && store.getService(state.serviceId);
-  if (service) {
-    paint(detailScreen, detailView(service));
-    settle(detailScreen, service.id);
-  }
+  if (openedView()) paintDetail();
   renderDock();
 }
 
@@ -524,12 +709,11 @@ const push = createMotion((x) => {
   rootScreen.style.transform = x < width ? `translate3d(${(width - x) * 0.25}px, 0, 0)` : '';
 });
 
-function showDetail(id, animate = true) {
+function showDetail(name, id, animate = true) {
   const wasHidden = detailScreen.hidden;
-  state.serviceId = id;
-  state.billId = null;
+  Object.assign(state, { serviceId: null, cardId: null, billId: null, chargeId: null, [name === 'card' ? 'cardId' : 'serviceId']: id });
   detailScreen.hidden = false;
-  paint(detailScreen, detailView(store.getService(id)));
+  paint(detailScreen, openedView());
   settle(detailScreen, id, true);
   detailScreen.scrollTop = 0;
   updateBar(detailScreen);
@@ -541,9 +725,9 @@ function showDetail(id, animate = true) {
 }
 
 function hideDetail(animate = true) {
-  if (!state.serviceId) return;
-  const id = state.serviceId;
-  state.serviceId = null;
+  const id = opened();
+  if (!id) return;
+  Object.assign(state, { serviceId: null, cardId: null });
   renderDock();
   rootScreen.inert = false;
   const finish = () => {
@@ -553,28 +737,31 @@ function hideDetail(animate = true) {
   };
   if (animate) push.to(stage.clientWidth, { response: 0.36, onDone: finish });
   else { push.set(stage.clientWidth); finish(); }
-  rootScreen.querySelector(`[data-action=open][data-id="${id}"]`)?.focus({ preventScroll: true });
+  rootScreen.querySelector(`button[data-id="${id}"]`)?.focus({ preventScroll: true });
 }
 
 function applyRoute(animate) {
   const [, name, id] = location.hash.split('/');
-  if (name === 'service' && store.getService(id)) {
-    if (state.serviceId !== id) showDetail(id, animate);
+  if ((name === 'service' && store.getService(id)) || (name === 'card' && store.getCard(id))) {
+    if (opened() !== id) showDetail(name, id, animate);
     return;
   }
   hideDetail(animate);
   const tab = Object.hasOwn(SCREENS, name ?? '') ? name : 'services';
   if (tab !== state.tab) {
     state.tab = tab;
+    state.month = null;
     render({ entering: true });
     rootScreen.scrollTop = 0;
   }
 }
 
-function openService(id) {
-  history.pushState({ pushed: true }, '', `#/service/${id}`);
+function openDetail(name, id) {
+  history.pushState({ pushed: true }, '', `#/${name}/${id}`);
   applyRoute(true);
 }
+const openService = (id) => openDetail('service', id);
+const openCard = (id) => openDetail('card', id);
 
 function goBack() {
   if (history.state?.pushed) return history.back();
@@ -583,7 +770,7 @@ function goBack() {
 }
 
 function openTab(tab) {
-  if (tab === state.tab && !state.serviceId) {
+  if (tab === state.tab && !opened()) {
     rootScreen.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
@@ -657,6 +844,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
     plan = { startDate, endDate, contactDate: addDays(endDate, -DEFAULT_LEAD_DAYS), nextPrice: null };
   }
   const limited = Boolean(plan) || withPlan;
+  const { cards } = store.getData();
   let kindTouched = Boolean(service);
   let cycleTouched = Boolean(service);
   let endTouched = Boolean(plan) && !renew;
@@ -718,6 +906,10 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
         <div data-for="usage fixed">${field('חיוב', `<select name="cycle">${options(Object.entries(CYCLES), service?.cycle ?? CATEGORIES[cat].cycle)}</select>`)}</div>
       </div>
       <p class="footnote" data-note aria-live="polite"></p>
+      ${cards.length && !renew ? `<h2 class="group-title pay-title" id="pay-title">איך משלמים</h2>
+      <div class="kinds pay" role="radiogroup" aria-labelledby="pay-title">${[...cards.map((c) => [c.id, `card-${c.color}`, c.name]), ['none', 'other', 'לא בכרטיס']].map(([value, key, label]) => `
+        <label><input type="radio" name="pay" value="${value}" ${service?.card === value ? 'checked' : ''} />${vessel(key)}<span>${esc(label)}</span></label>`).join('')}</div>
+      <p class="footnote">שירות שמחויב בכרטיס כבר נמצא בתוך החיוב שלו, ולכן לא נספר שוב בסך הכול.</p>` : ''}
       <div class="fields">
         <div data-for="usage fixed"><label class="field"><span class="field-label">החבילה מוגבלת בזמן</span>
           <input type="checkbox" role="switch" class="switch" name="limited" ${limited ? 'checked' : ''} /></label></div>
@@ -828,6 +1020,7 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
       const values = {
         id, name, kind, category: f.category.value, provider: f.provider.value, phone: f.phone.value,
         expected: price.value, priceSince, cycle: Number(f.cycle.value), plan: nextPlan,
+        card: f.pay?.value || service?.card,
       };
       const saved = save((d) => {
         const existing = d.services.find((s) => s.id === id);
@@ -840,6 +1033,17 @@ function serviceForm({ service = null, category = null, withPlan = false, renew 
       return true;
     },
   });
+}
+
+/** The tank of a form, with the amount typed right into it. */
+const amountTank = (key, amount) => tank(key, null, `<label class="field amount-field"><span class="sr-only">סכום בשקלים</span>
+    <span class="amount-box" dir="ltr"><span aria-hidden="true">₪</span>
+    <input name="amount" inputmode="decimal" placeholder="0" value="${amount ?? ''}" enterkeyhint="done" /></span>
+  </label>
+  <p class="tank-note live" aria-live="polite"></p>`, 'entry');
+function sizeAmount(form) {
+  const typed = form.elements.amount.value.trim().length;
+  form.querySelector('.amount-box').className = `amount-box ${typed > 7 ? 'longer' : typed > 5 ? 'long' : ''}`;
 }
 
 function billForm({ serviceId = null, bill = null } = {}) {
@@ -884,8 +1088,7 @@ function billForm({ serviceId = null, bill = null } = {}) {
     const note = form.querySelector('.live');
     const amount = parseAmount(f.amount.value);
     const service = store.getService(f.service.value);
-    const typed = f.amount.value.trim().length;
-    form.querySelector('.amount-box').className = `amount-box ${typed > 7 ? 'longer' : typed > 5 ? 'long' : ''}`;
+    sizeAmount(form);
     dyeTank(box, service.category);
     const { main } = compareBill(service, {
       id: bill?.id, endDate: bill?.endDate, amount: amount ?? 0, date: f.date.value || today,
@@ -900,11 +1103,7 @@ function billForm({ serviceId = null, bill = null } = {}) {
     title: bill?.endDate ? 'תקופה קודמת' : bill ? 'עריכת חשבונית' : 'חשבונית חדשה',
     save: bill?.endDate ? 'שמירת התקופה' : 'שמירת החשבונית',
     body: `
-      ${tank(chosen.category, null, `<label class="field amount-field"><span class="sr-only">סכום בשקלים</span>
-        <span class="amount-box" dir="ltr"><span aria-hidden="true">₪</span>
-        <input name="amount" inputmode="decimal" placeholder="0" value="${bill?.amount ?? ''}" enterkeyhint="done" /></span>
-      </label>
-      <p class="tank-note live" aria-live="polite"></p>`, 'entry')}
+      ${amountTank(chosen.category, bill?.amount)}
       <div class="fields">
         ${field('שירות', `<select name="service" ${bill ? 'disabled' : ''}>${options(services.map((s) => [s.id, s.name]), chosen.id)}</select>`)}
         ${field(bill?.endDate ? 'תחילת התקופה' : 'תאריך תשלום', `<input type="date" name="date" value="${bill?.date ?? today}" />`)}
@@ -971,6 +1170,179 @@ function billForm({ serviceId = null, bill = null } = {}) {
   });
 }
 
+function cardForm({ card = null, color = null } = {}) {
+  const used = store.getData().cards.map((c) => c.color);
+  const chosen = card?.color ?? color ?? Object.keys(CARD_COLORS).find((c) => !used.includes(c)) ?? 'blue';
+  openSheet({
+    title: card ? 'עריכת כרטיס' : 'כרטיס חדש',
+    save: 'שמירת הכרטיס',
+    body: `
+      <div class="kinds" role="radiogroup" aria-label="צבע הכרטיס">${Object.entries(CARD_COLORS).map(([key, label]) => `
+        <label><input type="radio" name="color" value="${key}" ${key === chosen ? 'checked' : ''} />${vessel(`card-${key}`)}<span>${label}</span></label>`).join('')}</div>
+      <div class="fields">
+        ${field('שם', `<input name="name" maxlength="30" placeholder="למשל ויזה" value="${esc(card?.name ?? '')}" enterkeyhint="done" />`)}
+        ${field('יום החיוב', `<select name="day">${options(Array.from({ length: LAST_CARD_DAY }, (_, i) => [i + 1, `${i + 1} בחודש`]), card?.day ?? 10)}</select>`)}
+      </div>
+      <p class="footnote">לא צריך מספר כרטיס. מספיק שם שמבדיל בין הכרטיסים.</p>
+      ${card ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת הכרטיס</button></div>' : ''}`,
+    async onClick(form, target, close) {
+      if (!target.closest('[data-delete]')) return;
+      const count = card.charges.length;
+      const linked = store.getData().services.some((s) => s.card === card.id);
+      const yes = await choose({
+        title: `למחוק את ${card.name}?`,
+        message: [
+          count && (count === 1 ? 'גם החיוב שנשמר יימחק.' : `גם ${count} החיובים שנשמרו יימחקו.`),
+          linked && 'השירותים שמחויבים בו יישארו, בלי סימון.',
+          'אי אפשר לשחזר.',
+        ].filter(Boolean).join(' '),
+        actions: [{ label: 'מחיקת הכרטיס', value: true, destructive: true }],
+      });
+      if (!yes) return;
+      if (save((d) => { d.cards = d.cards.filter((c) => c.id !== card.id); })) {
+        close();
+        if (state.cardId === card.id) goBack();
+        toast('הכרטיס נמחק');
+      }
+    },
+    onSave(form) {
+      const f = form.elements;
+      const name = f.name.value.trim();
+      // The app keeps no card numbers, also when one is typed by habit.
+      const number = name.replace(/\D/g, '').length >= 8;
+      if (!name || number) {
+        setError(form, 'name', number ? 'לא שומרים מספר כרטיס. מספיק שם' : 'חסר שם');
+        return false;
+      }
+      const id = card?.id ?? newId();
+      const values = { name, color: f.color.value, day: Number(f.day.value) };
+      const saved = save((d) => {
+        const existing = d.cards.find((c) => c.id === id);
+        if (existing) Object.assign(existing, values);
+        else d.cards.push({ id, ...values, charges: [] });
+      });
+      if (!saved) return false;
+      if (!card) openCard(id);
+      toast(card ? 'השינויים נשמרו' : 'הכרטיס נוסף');
+      return true;
+    },
+  });
+}
+
+function chargeForm({ cardId = null, charge = null } = {}) {
+  const { cards } = store.getData();
+  // From the list of cards, the one that is waiting for its amount comes first.
+  const chosen = cards.find((c) => c.id === cardId) ?? cards.find((c) => dueMonth(c, today)) ?? cards[0];
+  let monthTouched = Boolean(charge);
+  const thisMonth = today.slice(0, 7);
+  const months = Array.from({ length: 28 }, (_, i) => addMonths(thisMonth, 2 - i));
+  const setMonth = (select, value) => {
+    if (![...select.options].some((o) => o.value === value)) select.add(new Option(monthYear.format(monthDate(value)), value), 0);
+    select.value = value;
+  };
+
+  const preview = (form) => {
+    const f = form.elements;
+    const card = store.getCard(f.card.value);
+    const month = f.month.value;
+    const amount = parseAmount(f.amount.value);
+    const box = form.querySelector('.tank');
+    sizeAmount(form);
+    dyeTank(box, cardKey(card));
+    const c = compareCharge(card, { month, amount: amount ?? 0 });
+    const before = monthTitle(addMonths(month, -1));
+    setTank(box, amount == null ? null : offset(c));
+    form.querySelector('.live').innerHTML = !c ? '' : amount == null ? `ב${before}: ${money(c.base)}`
+      : c.state === 'same' ? `כמו ב${before}` : `${deltaText(c)} מ${before}`;
+    const { from, to } = chargePeriod(card, month);
+    form.querySelector('[data-period]').textContent = `החיוב ב-${chargeDay(card, month)}, על התקופה ${dayAndMonth.format(asDate(from))} עד ${dayAndMonth.format(asDate(to))}.`;
+  };
+
+  openSheet({
+    title: charge ? 'עריכת חיוב' : 'חיוב חדש',
+    save: 'שמירת החיוב',
+    body: `
+      ${amountTank(cardKey(chosen), charge?.amount)}
+      <div class="fields">
+        ${field('כרטיס', `<select name="card" ${charge ? 'disabled' : ''}>${options(cards.map((c) => [c.id, c.name]), chosen.id)}</select>`)}
+        ${field('חודש החיוב', `<select name="month">${options(months.map((m) => [m, monthYear.format(monthDate(m))]), '')}</select>`)}
+      </div>
+      <p class="footnote" data-period aria-live="polite"></p>
+      ${charge ? '<div class="fields"><button type="button" class="row link destructive" data-delete>מחיקת החיוב</button></div>' : ''}`,
+    onReady(form) {
+      setMonth(form.elements.month, charge?.month ?? suggestChargeMonth(chosen, today));
+      preview(form);
+      if (!charge) form.elements.amount.focus({ preventScroll: true });
+    },
+    onInput(form, target) {
+      const f = form.elements;
+      if (target.name === 'month') monthTouched = true;
+      if (target.name === 'card') {
+        clearError(f.month.closest('.field'));
+        if (!monthTouched) setMonth(f.month, suggestChargeMonth(store.getCard(f.card.value), today));
+      }
+      preview(form);
+    },
+    onClick(form, target, close) {
+      if (!target.closest('[data-delete]')) return;
+      const owner = chosen.id;
+      if (!save((d) => {
+        const card = d.cards.find((c) => c.id === owner);
+        card.charges = card.charges.filter((c) => c.id !== charge.id);
+      })) return;
+      close();
+      toast('החיוב נמחק', () => save((d) => { d.cards.find((c) => c.id === owner)?.charges.push(charge); }));
+    },
+    onSave(form) {
+      const f = form.elements;
+      const amount = readAmount(form, 'amount', { required: true });
+      const month = f.month.value;
+      const taken = chargeIn(store.getCard(f.card.value), month);
+      const double = Boolean(taken) && taken.id !== charge?.id;
+      if (double) setError(form, 'month', `כבר הוזן חיוב לחודש הזה: ${plainMoney(taken.amount)}`);
+      if (!amount.ok || double) return false;
+      const entry = { id: charge?.id ?? newId(), month, amount: amount.value };
+      const target = f.card.value;
+      // Set before saving, so that the month that was entered is the one on the screen. The tab behind an open card keeps its own.
+      const before = { month: state.month, chargeId: state.chargeId };
+      Object.assign(state, state.cardId ? { chargeId: entry.id } : { month });
+      const saved = save((d) => {
+        const card = d.cards.find((c) => c.id === target);
+        card.charges = [...card.charges.filter((c) => c.id !== entry.id), entry];
+      });
+      if (!saved) {
+        Object.assign(state, before);
+        return false;
+      }
+      toast('החיוב נשמר');
+      return true;
+    },
+  });
+}
+
+/** One sheet for all services. What was not marked yet starts as "not by card", so only the exceptions need a touch. */
+function assignForm() {
+  const data = store.getData();
+  const services = arranged(data, today);
+  const choices = [['none', 'לא בכרטיס'], ...data.cards.map((c) => [c.id, c.name])];
+  openSheet({
+    title: 'איך משלמים',
+    save: 'שמירת הסימון',
+    body: `
+      <p class="footnote assign-note">בוחרים כרטיס לכל שירות שמחויב בו. כל השאר יישמרו כלא בכרטיס.</p>
+      <div class="fields assign">${services.map((s) => field(esc(s.name), `<select name="pay-${s.id}">${options(choices, s.card ?? 'none')}</select>`)).join('')}</div>`,
+    onInput: (form, target) => target.classList.toggle('off', target.value === 'none'),
+    onReady: (form) => form.querySelectorAll('select').forEach((el) => el.classList.toggle('off', el.value === 'none')),
+    onSave(form) {
+      const saved = save((d) => {
+        for (const s of d.services) s.card = form.elements[`pay-${s.id}`]?.value ?? s.card;
+      });
+      if (saved) toast('הסימון נשמר');
+      return saved;
+    },
+  });
+}
+
 // ---------- files and calendar ----------
 
 /** Share sheet on phones, regular download elsewhere. Resolves to false when the user cancels. */
@@ -1020,7 +1392,7 @@ async function backup() {
   const file = new File([JSON.stringify(data, null, 2)], `bills-backup-${today}.json`, { type: 'application/json' });
   if (!(await deliver(file))) return;
   localStorage.setItem(BACKUP_KEY, today);
-  localStorage.setItem(BACKUP_MARK_KEY, fingerprint(data.services));
+  localStorage.setItem(BACKUP_MARK_KEY, fingerprint(data));
   render();
   toast('הגיבוי נשמר');
 }
@@ -1035,15 +1407,16 @@ function restore() {
       toast('הקובץ אינו גיבוי של האפליקציה');
       return;
     }
-    const current = store.getData().services.length;
+    const now = store.getData();
+    const contents = ({ services, cards }) => `${services.length} שירותים${cards.length > 1 ? ` ו-${cards.length} כרטיסים` : cards.length ? ' וכרטיס אחד' : ''}`;
     const yes = await choose({
       title: 'לשחזר מהגיבוי?',
-      message: `בגיבוי ${incoming.services.length} שירותים.${current ? ` הם יחליפו את ${current} השירותים שבמכשיר.` : ''}`,
-      actions: [{ label: 'שחזור', value: true, destructive: current > 0 }],
+      message: `בגיבוי ${contents(incoming)}.${isEmpty(now) ? '' : ` הם יחליפו את מה שבמכשיר: ${contents(now)}.`}`,
+      actions: [{ label: 'שחזור', value: true, destructive: !isEmpty(now) }],
     });
     if (!yes || !save(() => incoming)) return;
     // What is on the device now is also in the file.
-    localStorage.setItem(BACKUP_MARK_KEY, fingerprint(store.getData().services));
+    localStorage.setItem(BACKUP_MARK_KEY, fingerprint(store.getData()));
     render();
     toast('הגיבוי שוחזר');
   };
@@ -1053,7 +1426,7 @@ function restore() {
 async function erase() {
   const yes = await choose({
     title: 'למחוק את כל הנתונים?',
-    message: 'כל השירותים והחשבוניות יימחקו מהמכשיר. אפשר לשחזר רק מקובץ גיבוי.',
+    message: 'כל השירותים, החשבוניות והכרטיסים יימחקו מהמכשיר. אפשר לשחזר רק מקובץ גיבוי.',
     actions: [{ label: 'מחיקת הכול', value: true, destructive: true }],
   });
   if (yes && save(() => ({ services: [] }))) toast('הנתונים נמחקו');
@@ -1069,6 +1442,8 @@ const actions = {
     bill: () => billForm({ serviceId: state.serviceId }),
     renew: () => actions.renew({ id: state.serviceId }),
     service: () => serviceForm(),
+    charge: () => chargeForm({ cardId: state.cardId }),
+    card: () => cardForm(),
   })[addTarget()](),
   renew: (d) => serviceForm({ service: store.getService(d.id), renew: true }),
   'new-service': (d) => serviceForm({ category: d.category }),
@@ -1081,10 +1456,25 @@ const actions = {
   }),
   'select-bill': (d) => {
     state.billId = d.bill;
-    paint(detailScreen, detailView(store.getService(state.serviceId)));
-    settle(detailScreen, state.serviceId);
+    paintDetail();
     detailScreen.querySelector(`.column[data-bill="${d.bill}"]`)?.focus({ preventScroll: true });
   },
+  'open-card': (d) => openCard(d.id),
+  'new-card': (d) => cardForm({ color: d.color }),
+  'edit-card': (d) => cardForm({ card: store.getCard(d.id) }),
+  'new-charge': (d) => chargeForm({ cardId: d.id }),
+  'edit-charge': (d) => chargeForm({ cardId: state.cardId, charge: store.getCard(state.cardId).charges.find((c) => c.id === d.charge) }),
+  'select-charge': (d) => {
+    state.chargeId = d.charge;
+    paintDetail();
+    detailScreen.querySelector(`.column[data-charge="${d.charge}"]`)?.focus({ preventScroll: true });
+  },
+  'select-month': (d) => {
+    state.month = d.month;
+    render();
+    rootScreen.querySelector(`.column[data-month="${d.month}"]`)?.focus({ preventScroll: true });
+  },
+  assign: assignForm,
   'accept-price': (d) => {
     const saved = save((data) => {
       const s = data.services.find((x) => x.id === d.id);
@@ -1109,7 +1499,7 @@ stage.addEventListener('click', (e) => {
 });
 
 enableArranging(rootScreen, {
-  list: '.shelf',
+  list: '[data-arrange]',
   bounds: () => ({ top: rootScreen.querySelector('.bar').getBoundingClientRect().bottom, bottom: dock.getBoundingClientRect().top }),
   onMove(id, index) {
     const first = store.getData().order !== 'own';

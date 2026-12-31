@@ -34,6 +34,12 @@ export const LIQUIDS = {
   gym: { hi: '#ff9d6b', lo: '#dc4a14', tank: ['#ffb088', '#fb8650'], ink: '#260a00', pace: 3.2 },
   vehicle: { hi: '#6fe3d2', lo: '#0a8c8c', tank: ['#7ee7d8', '#3cc2b6'], ink: '#00201e', pace: 4.8 },
   other: { hi: '#9fb0c4', lo: '#54687f', tank: ['#5b6f87', '#3c4d63'], ink: '#ffffff', pace: 5.4 },
+  'card-blue': { hi: '#7db4ff', lo: '#1d5fe0', tank: ['#2467e2', '#0f45b4'], ink: '#ffffff', pace: 4.4 },
+  'card-rose': { hi: '#ff9ab4', lo: '#d92b62', tank: ['#ffabc0', '#f97f9f'], ink: '#2b000d', pace: 5 },
+  'card-gold': { hi: '#ffdf85', lo: '#c08a12', tank: ['#fbdc80', '#e2b347'], ink: '#221700', pace: 4.8 },
+  'card-green': { hi: '#86e0a2', lo: '#12884a', tank: ['#137a46', '#0a5a33'], ink: '#ffffff', pace: 4.2 },
+  'card-violet': { hi: '#c9a6ff', lo: '#7a35dd', tank: ['#7d3fe0', '#5c22b8'], ink: '#ffffff', pace: 5.4 },
+  'card-black': { hi: '#98a1b6', lo: '#2b3142', tank: ['#3f475c', '#1f2434'], ink: '#ffffff', pace: 5.8 },
   total: { hi: '#8f78ff', lo: '#3512d6', tank: ['#6446ff', '#3512d6'], ink: '#ffffff', pace: 7 },
 };
 
@@ -88,6 +94,12 @@ const ETCHED = {
   gym: '<circle cx="50" cy="65" r="14"/>',
   other: '<path d="M32 22h36M32 36h36M32 56h20"/>',
 };
+
+// Every credit card has the same glass; only the liquid differs.
+for (const key of Object.keys(LIQUIDS).filter((k) => k.startsWith('card-'))) {
+  SHAPES[key] = 'M18 15h64a14 14 0 0 1 14 14v42a14 14 0 0 1-14 14H18A14 14 0 0 1 4 71V29a14 14 0 0 1 14-14z';
+  ETCHED[key] = '<path d="M6 25h88" stroke-width="8"/><path d="M18 66h20M72 66h10"/>';
+}
 
 let count = 0; // for ids that must differ
 const LINE = 44; // the expected price, on the vessel's own scale

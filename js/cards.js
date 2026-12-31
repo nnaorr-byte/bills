@@ -1,0 +1,107 @@
+// Credit cards: one charge a month, and what a whole month really cost.
+// A service that is paid by card is already inside the charge of that card, so it is never counted twice.
+// Pure logic, like model.js. Months are 'YYYY-MM'; the month of a charge is the month it is billed in.
+import { addDays, addMonths, compare, monthsIn, pastPeriods, standing } from './model.js';
+
+export const chargeDate = (card, month) => `${month}-${String(card.day).padStart(2, '0')}`;
+
+/** The days a charge covers: from the billing day of the month before, up to the day before this one. */
+export const chargePeriod = (card, month) => ({
+  from: chargeDate(card, addMonths(month, -1)),
+  to: addDays(chargeDate(card, month), -1),
+});
+
+export const sortedCharges = (card) => [...card.charges].sort((a, b) => (a.month < b.month ? 1 : -1));
+export const chargeIn = (card, month) => card.charges.find((c) => c.month === month) ?? null;
+/** Against the month before; null when that month was not entered. */
+export const compareCharge = (card, { month, amount }) => compare(amount, chargeIn(card, addMonths(month, -1))?.amount);
+
+/** The last month whose billing day has come. */
+function lastBilled(card, today) {
+  const month = today.slice(0, 7);
+  return chargeDate(card, month) <= today ? month : addMonths(month, -1);
+}
+
+/** The month that is waiting for its amount, or null. A new card is not asked about the time before it. */
+export function dueMonth(card, today) {
+  const month = lastBilled(card, today);
+  const last = sortedCharges(card)[0]?.month;
+  return (last ? last < month : month === today.slice(0, 7)) ? month : null;
+}
+
+/** The month a new charge most likely belongs to: the first one from the last billing day on that is still empty. */
+export function suggestChargeMonth(card, today) {
+  let month = lastBilled(card, today);
+  while (chargeIn(card, month)) month = addMonths(month, 1);
+  return month;
+}
+
+/** The month to show first: this one, unless nothing was billed in it yet. */
+export function shownMonth(cards, today) {
+  const month = today.slice(0, 7);
+  const before = addMonths(month, -1);
+  const started = cards.some((card) => chargeIn(card, month) || chargeDate(card, month) <= today);
+  return !started && cards.some((card) => chargeIn(card, before)) ? before : month;
+}
+
+/** What a service cost in a month, as it was known on that date; null when no amount is known. */
+export function monthlyCost(service, date) {
+  if (service.kind === 'term') {
+    const past = date < service.plan.startDate && pastPeriods(service).find((b) => b.date <= date);
+    if (past) return past.amount / monthsIn(past.date, past.endDate);
+  }
+  const known = service.kind === 'term' ? [] : service.bills.filter((b) => b.date <= date);
+  const { amount, months } = standing({
+    ...service,
+    bills: known.length ? known : service.bills,
+    // A price that changed later says nothing about this date.
+    priceSince: service.priceSince > date ? null : service.priceSince,
+  }, date);
+  return amount == null ? null : amount / months;
+}
+
+const sumOf = (list) => Math.round(list.reduce((sum, n) => sum + n, 0));
+
+/** The date that stands for a month: its last day, or today while it is not over. */
+export function dateOf(month, today) {
+  const end = addDays(`${addMonths(month, 1)}-01`, -1);
+  return end < today ? end : today;
+}
+
+/** The services one card pays for, from the most expensive down. */
+export function paidBy(card, services, date) {
+  const list = services.filter((s) => s.card === card.id)
+    .map((service) => ({ service, cost: monthlyCost(service, date) }))
+    .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1));
+  return { list, total: sumOf(list.map((x) => x.cost ?? 0)) };
+}
+
+/**
+ * Everything one month cost: the charges of the cards, and the monthly share of what no card pays for.
+ * It is complete only when every card of that month has its charge.
+ */
+export function monthPicture({ cards, services }, month, today) {
+  const rows = cards
+    .filter((card) => {
+      const first = sortedCharges(card).at(-1)?.month;
+      return first ? first <= month : month === today.slice(0, 7);
+    })
+    .map((card) => ({ card, charge: chargeIn(card, month), due: chargeDate(card, month) <= today }));
+  const outside = services.filter((s) => !s.card || s.card === 'none')
+    .map((service) => ({ service, cost: monthlyCost(service, dateOf(month, today)) }));
+  const missing = rows.filter((r) => !r.charge);
+  const charged = sumOf(rows.map((r) => r.charge?.amount ?? 0));
+  const rest = sumOf(outside.map((x) => x.cost ?? 0));
+  return { month, rows, missing, outside, charged, rest, total: charged + rest, complete: rows.length > 0 && !missing.length };
+}
+
+/** Two months are compared only when both are complete and have the same cards. */
+export function compareMonth(data, picture, today) {
+  const month = addMonths(picture.month, -1);
+  if (!picture.complete || !picture.rows.every((r) => chargeIn(r.card, month))) return null;
+  const before = monthPicture(data, month, today);
+  return before.complete ? compare(picture.total, before.total) : null;
+}
+
+/** Months in which any card was charged, newest first. */
+export const chargedMonths = (cards) => [...new Set(cards.flatMap((card) => card.charges.map((c) => c.month)))].sort().reverse();

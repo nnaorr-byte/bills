@@ -59,6 +59,10 @@ export const KINDS = { usage: 'לפי שימוש', fixed: 'מחיר קבוע', t
 
 export const CYCLES = { 1: 'כל חודש', 2: 'כל חודשיים', 3: 'כל רבעון', 6: 'כל חצי שנה', 12: 'כל שנה' };
 
+/** A card is known by its name and colour only. Its number is never asked for. */
+export const CARD_COLORS = { blue: 'כחול', rose: 'ורוד', gold: 'זהב', green: 'ירוק', violet: 'סגול', black: 'שחור' };
+export const LAST_CARD_DAY = 28; // a day that every month has
+
 export const SOON_DAYS = 14;
 export const DEFAULT_LEAD_DAYS = 30;
 const MAX_AMOUNT = 1_000_000;
@@ -307,17 +311,18 @@ const BACKUP_DAYS = 30; // between backups, once something changed
 const FIRST_BACKUP_DAYS = 7; // from the first service, when nothing was ever saved
 
 /** A short mark of the content. The order of the services is left out: moving one is no reason for a backup. */
-export function fingerprint(services) {
+export function fingerprint({ services, cards = [] }) {
   let hash = 5381;
-  for (const char of JSON.stringify([...services].sort((a, b) => (a.id < b.id ? -1 : 1)))) hash = (Math.imul(hash, 33) ^ char.codePointAt(0)) >>> 0;
+  const content = JSON.stringify([...services].sort((a, b) => (a.id < b.id ? -1 : 1))) + (cards.length ? JSON.stringify(cards) : '');
+  for (const char of content) hash = (Math.imul(hash, 33) ^ char.codePointAt(0)) >>> 0;
   return hash.toString(36);
 }
 
-/** last: date of the last backup. mark: its fingerprint. since: the day the first service was added. */
-export function backupDue(services, { last, mark, since }, today) {
-  if (!services.length) return false;
+/** last: date of the last backup. mark: its fingerprint. since: the day the first service or card was added. */
+export function backupDue(data, { last, mark, since }, today) {
+  if (!data.services.length && !data.cards?.length) return false;
   if (!isISODate(last)) return isISODate(since) && daysBetween(since, today) >= FIRST_BACKUP_DAYS;
-  return daysBetween(last, today) >= BACKUP_DAYS && fingerprint(services) !== mark;
+  return daysBetween(last, today) >= BACKUP_DAYS && fingerprint(data) !== mark;
 }
 
 // ---------- backup validation ----------
@@ -335,6 +340,20 @@ export function normalizeData(raw) {
     ids.add(result);
     return result;
   };
+  const cards = (Array.isArray(raw.cards) ? raw.cards : []).filter((c) => c && typeof c === 'object').map((c) => {
+    const months = new Set();
+    return {
+      id: uniqueId(c.id === 'none' ? null : c.id),
+      name: text(c.name, 30) || 'כרטיס',
+      color: Object.hasOwn(CARD_COLORS, c.color) ? c.color : 'blue',
+      day: Number.isInteger(c.day) && c.day >= 1 && c.day <= LAST_CARD_DAY ? c.day : 10,
+      // One charge a month: a second one for the same month is dropped.
+      charges: (Array.isArray(c.charges) ? c.charges : [])
+        .filter((x) => x && amountOrNull(x.amount) != null && isMonth(x.month) && !months.has(x.month) && months.add(x.month))
+        .map((x) => ({ id: uniqueId(x.id), month: x.month, amount: amountOrNull(x.amount) })),
+    };
+  });
+  const payers = new Set(['none', ...cards.map((c) => c.id)]);
   const services = raw.services.map((s) => {
     if (!s || typeof s !== 'object' || !text(s.name, 60)) throw new Error('invalid service');
     let category = Object.hasOwn(CATEGORIES, s.category) ? s.category : 'other';
@@ -374,11 +393,13 @@ export function normalizeData(raw) {
             ? { endDate: b.endDate }
             : validSpan(b.from, b.to) && { from: b.from, to: b.to }),
         })),
+      // Which card pays: its id, 'none' for no card, or nothing at all while the owner has not said.
+      ...(payers.has(s.card) && { card: s.card }),
     };
   });
   // `arranged` remembers that the list holds an order made by hand, also while it is shown by cost.
   const own = raw.order === 'own';
-  return { version: 2, order: own ? 'own' : 'cost', arranged: own || raw.arranged === true, services };
+  return { version: 2, order: own ? 'own' : 'cost', arranged: own || raw.arranged === true, cards, services };
 }
 
 // randomUUID needs a secure context; the fallback covers testing over plain HTTP on a LAN.

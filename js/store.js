@@ -20,6 +20,7 @@ export function load(storage = globalThis.localStorage) {
 
 export const getData = () => data;
 export const getService = (id) => data.services.find((s) => s.id === id) ?? null;
+export const getCard = (id) => data.cards.find((c) => c.id === id) ?? null;
 export const subscribe = (fn) => listeners.add(fn);
 
 /** Applies a change to a copy, saves it, and only then shows it. Throws when saving fails. */
